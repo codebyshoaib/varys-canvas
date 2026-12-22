@@ -1,0 +1,276 @@
+{
+ "title": "Varys task flow",
+ "elements": [
+  {
+   "type": "text",
+   "id": "t-title",
+   "x": 0,
+   "y": 0,
+   "text": "Varys task flow",
+   "fontSize": 36
+  },
+  {
+   "type": "text",
+   "id": "t-sub",
+   "x": 0,
+   "y": 52,
+   "text": "How a task moves through the queue",
+   "fontSize": 20,
+   "strokeColor": "#495057"
+  },
+  {
+   "type": "rectangle",
+   "id": "inbox",
+   "x": 0,
+   "y": 230,
+   "width": 210,
+   "height": 110,
+   "strokeColor": "#495057",
+   "backgroundColor": "#f1f3f5",
+   "label": {
+    "text": "Inbox\nthe operator asks;\nVarys files it"
+   }
+  },
+  {
+   "type": "rectangle",
+   "id": "plan",
+   "x": 330,
+   "y": 230,
+   "width": 210,
+   "height": 110,
+   "strokeColor": "#1971c2",
+   "backgroundColor": "#e7f5ff",
+   "label": {
+    "text": "Plan\na planner writes\nthe approach"
+   }
+  },
+  {
+   "type": "diamond",
+   "id": "approve",
+   "x": 635,
+   "y": 195,
+   "width": 260,
+   "height": 180,
+   "strokeColor": "#e67700",
+   "backgroundColor": "#fff9db",
+   "label": {
+    "text": "Approve?\nthe operator\ndecides"
+   }
+  },
+  {
+   "type": "rectangle",
+   "id": "run",
+   "x": 990,
+   "y": 230,
+   "width": 210,
+   "height": 110,
+   "strokeColor": "#9c36b5",
+   "backgroundColor": "#f8f0fc",
+   "label": {
+    "text": "Run\na worker builds it,\nlogging steps"
+   }
+  },
+  {
+   "type": "rectangle",
+   "id": "done",
+   "x": 1320,
+   "y": 230,
+   "width": 210,
+   "height": 110,
+   "strokeColor": "#2f9e44",
+   "backgroundColor": "#ebfbee",
+   "label": {
+    "text": "Done\nthe operator\napproves the result"
+   }
+  },
+  {
+   "type": "ellipse",
+   "id": "need",
+   "x": 975,
+   "y": 470,
+   "width": 240,
+   "height": 130,
+   "strokeColor": "#e8590c",
+   "backgroundColor": "#fff4e6",
+   "label": {
+    "text": "Need / park\nwaits for\nthe operator"
+   }
+  },
+  {
+   "type": "arrow",
+   "id": "a1",
+   "x": 210,
+   "y": 285,
+   "start": {
+    "id": "inbox"
+   },
+   "end": {
+    "id": "plan"
+   }
+  },
+  {
+   "type": "arrow",
+   "id": "a2",
+   "x": 540,
+   "y": 285,
+   "start": {
+    "id": "plan"
+   },
+   "end": {
+    "id": "approve"
+   }
+  },
+  {
+   "type": "arrow",
+   "id": "a3",
+   "x": 895,
+   "y": 285,
+   "start": {
+    "id": "approve"
+   },
+   "end": {
+    "id": "run"
+   },
+   "label": {
+    "text": "yes"
+   }
+  },
+  {
+   "type": "arrow",
+   "id": "a4",
+   "x": 1200,
+   "y": 285,
+   "start": {
+    "id": "run"
+   },
+   "end": {
+    "id": "done"
+   },
+   "label": {
+    "text": "q done"
+   }
+  },
+  {
+   "type": "arrow",
+   "id": "a5",
+   "x": 765,
+   "y": 195,
+   "points": [
+    [
+     0,
+     0
+    ],
+    [
+     0,
+     -70
+    ],
+    [
+     -330,
+     -70
+    ],
+    [
+     -330,
+     35
+    ]
+   ],
+   "start": {
+    "id": "approve"
+   },
+   "end": {
+    "id": "plan"
+   },
+   "strokeColor": "#e03131",
+   "strokeStyle": "dashed",
+   "label": {
+    "text": "sent back"
+   }
+  },
+  {
+   "type": "arrow",
+   "id": "a6",
+   "x": 1025,
+   "y": 340,
+   "points": [
+    [
+     0,
+     0
+    ],
+    [
+     0,
+     130
+    ]
+   ],
+   "start": {
+    "id": "run"
+   },
+   "end": {
+    "id": "need"
+   },
+   "strokeColor": "#e8590c",
+   "label": {
+    "text": "blocked"
+   }
+  },
+  {
+   "type": "arrow",
+   "id": "a7",
+   "x": 1165,
+   "y": 470,
+   "points": [
+    [
+     0,
+     0
+    ],
+    [
+     0,
+     -130
+    ]
+   ],
+   "start": {
+    "id": "need"
+   },
+   "end": {
+    "id": "run"
+   },
+   "strokeColor": "#e8590c",
+   "label": {
+    "text": "answered"
+   }
+  },
+  {
+   "type": "arrow",
+   "id": "a8",
+   "x": 1425,
+   "y": 230,
+   "points": [
+    [
+     0,
+     0
+    ],
+    [
+     0,
+     -70
+    ],
+    [
+     -330,
+     -70
+    ],
+    [
+     -330,
+     0
+    ]
+   ],
+   "start": {
+    "id": "done"
+   },
+   "end": {
+    "id": "run"
+   },
+   "strokeColor": "#e03131",
+   "strokeStyle": "dashed",
+   "label": {
+    "text": "sent back with words"
+   }
+  }
+ ]
+}

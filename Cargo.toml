@@ -1,0 +1,44 @@
+[package]
+name = "vcanvas"
+version = "0.1.0"
+edition = "2021"
+description = "Varys Canvas: local Excalidraw boards with folders, canvases and pages"
+license = "MIT"
+repository = "https://github.com/codebyshoaib/varys-canvas"
+readme = "README.md"
+keywords = ["excalidraw", "whiteboard", "canvas", "agents", "cli"]
+publish = false
+
+[lib]
+name = "vcanvas"
+path = "src/lib.rs"
+
+[[bin]]
+name = "vcanvas"
+path = "src/main.rs"
+
+[dependencies]
+anyhow = "1"
+axum = "0.8"
+base64 = "0.22"
+clap = { version = "4", features = ["derive"] }
+fs2 = "0.4"
+humantime = "2"
+notify = "8"
+rand = "0.9"
+rust-embed = { version = "8", features = ["mime-guess"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = { version = "1", features = ["preserve_order"] }
+sha2 = "0.10"
+tempfile = "3"
+tokio = { version = "1", features = ["full"] }
+tokio-stream = { version = "0.1", features = ["sync"] }
+tower = { version = "0.5", features = ["util"] }
+
+[dev-dependencies]
+assert_cmd = "2"
+predicates = "3"
+http-body-util = "0.1"
+
+[profile.release]
+strip = true

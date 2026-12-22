@@ -1,0 +1,14 @@
+# build outputs
+target/
+web/dist/
+node_modules/
+
+# test output (screenshots from `make e2e`)
+test/out/
+
+# internal notes and local files
+REPORT-task*.md
+.env
+.env.*
+*.log
+.DS_Store
