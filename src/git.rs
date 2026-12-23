@@ -14,7 +14,10 @@ pub const MAX_DIRTY: Duration = Duration::from_secs(600);
 fn git(root: &Path) -> Command {
     let mut c = Command::new("git");
     c.arg("-C").arg(root);
-    c.args(["-c", "commit.gpgsign=false", "-c", "core.quotepath=false"]);
+    // The person's own ignore list is about code: here everything is kept.
+    c.args(["-c", "commit.gpgsign=false", "-c", "core.quotepath=false", "-c", "core.excludesFile=/dev/null"]);
+    // A note called "What*" is that note, not a pattern.
+    c.env("GIT_LITERAL_PATHSPECS", "1");
     c.env("GIT_AUTHOR_NAME", "Varys Canvas")
         .env("GIT_AUTHOR_EMAIL", "canvas@localhost")
         .env("GIT_COMMITTER_NAME", "Varys Canvas")
@@ -155,6 +158,48 @@ pub fn commit_paths(root: &Path, paths: &[String], msg: &str) -> Result<bool> {
     c.args(["commit", "-q", "-m", msg, "--"]).args(paths);
     run(c)?;
     Ok(true)
+}
+
+/// Commits these paths, ignored or not, and makes sure that every file in them is in the last
+/// commit, so that they can be removed. Fails, naming one that isn't, otherwise (git doesn't take
+/// the files of a folder that is a repository of its own).
+pub fn keep(root: &Path, paths: &[String], msg: &str) -> Result<()> {
+    ensure_repo(root)?;
+    let there: Vec<&String> = paths.iter().filter(|p| root.join(p).symlink_metadata().is_ok()).collect();
+    if there.is_empty() {
+        return Ok(());
+    }
+    let mut c = git(root);
+    c.args(["add", "-A", "-f", "--"]).args(&there);
+    let added = run(c);
+    if added.is_ok() {
+        commit_paths(root, paths, msg)?;
+    }
+    let mut c = git(root);
+    c.args(["ls-tree", "-r", "-z", "--name-only", "HEAD"]);
+    let kept: std::collections::HashSet<String> = run(c).unwrap_or_default().split('\0').map(String::from).collect();
+    for p in there {
+        if let Some(lost) = first_missing(root, p, &kept)? {
+            bail!("the history can't keep {lost}, so nothing was deleted. Is there a .git folder in it?");
+        }
+    }
+    added.map(|_| ())
+}
+
+/// The first file at or under `rel` that isn't in `kept`.
+fn first_missing(root: &Path, rel: &str, kept: &std::collections::HashSet<String>) -> Result<Option<String>> {
+    let p = root.join(rel);
+    if !p.symlink_metadata()?.is_dir() {
+        return Ok((!kept.contains(rel)).then(|| rel.to_string()));
+    }
+    for e in std::fs::read_dir(&p)? {
+        let name = e?.file_name();
+        let Some(name) = name.to_str() else { return Ok(Some(format!("{rel}/{}", name.to_string_lossy()))) };
+        if let Some(m) = first_missing(root, &format!("{rel}/{name}"), kept)? {
+            return Ok(Some(m));
+        }
+    }
+    Ok(None)
 }
 
 /// Takes a path out of git's list; the caller removes the files. (`git rm` without --cached would

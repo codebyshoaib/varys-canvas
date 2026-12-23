@@ -559,11 +559,12 @@ impl Store {
 
     /// Saves a picture beside the note; returns the link to write in it.
     pub fn add_asset(&self, note: &str, name: &str, bytes: &[u8]) -> Result<String> {
+        // Under the lock: the note may have been on its way to the other root.
+        let _l = self.lock()?;
         let note = self.check_note(note)?;
         let Some((ext, _)) = image_kind(bytes) else { bail!("that isn't a PNG, JPEG, GIF, WebP or AVIF picture") };
         let stem = name.rsplit_once('.').map(|(s, _)| s).unwrap_or(name);
         let file = format!("{}-{}.{ext}", slugify(stem, "picture"), &hash_bytes(bytes)[..8]);
-        let _l = self.lock()?;
         let dir = assets_of(&note);
         self.atomic_write(&self.abs(&dir).join(&file), bytes)?;
         Ok(format!("{}/{file}", enc(&base_name(&dir))))
@@ -920,7 +921,7 @@ impl Store {
                 (self.note_files(&rel), rel)
             }
         };
-        crate::git::commit_paths(&self.root, &paths, &format!("Keep {label} before deleting it"))?;
+        crate::git::keep(&self.root, &paths, &format!("Keep {label} before deleting it"))?;
         match t {
             Target::Folder(rel) | Target::Canvas(rel) => {
                 crate::git::rm(&self.root, rel)?;
@@ -1194,10 +1195,14 @@ impl Recent {
     pub fn touch_note(&self, note: &str) -> Result<()> {
         self.push(RecentEntry { at: now_ms(), note: Some(note.into()), ..Default::default() })
     }
-    /// Forgets everything in a folder.
-    pub fn forget(&self, folder: &str) -> Result<()> {
+    /// Forgets what left this root: a folder and everything in it, a canvas, a page or a note.
+    pub fn forget(&self, t: &Target) -> Result<()> {
         let l = self.list();
-        let kept: Vec<RecentEntry> = l.iter().filter(|e| !e.path().starts_with(&format!("{folder}/"))).cloned().collect();
+        let gone = |e: &RecentEntry| match t {
+            Target::Page(canvas, id) => &e.canvas == canvas && &e.page == id,
+            _ => e.path() == t.path() || e.path().starts_with(&format!("{}/", t.path())),
+        };
+        let kept: Vec<RecentEntry> = l.iter().filter(|e| !gone(e)).cloned().collect();
         if kept.len() != l.len() {
             self.write(&kept)?;
         }

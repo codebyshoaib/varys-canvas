@@ -9,7 +9,8 @@ use std::path::{Path, PathBuf};
 
 /// Where a root's private folders live: "<root>-private", beside it.
 pub fn private_root(root: &Path) -> PathBuf {
-    let mut s = root.as_os_str().to_os_string();
+    // Without a trailing slash, which would put it inside the open root.
+    let mut s = root.components().collect::<PathBuf>().into_os_string();
     s.push("-private");
     PathBuf::from(s)
 }

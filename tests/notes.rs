@@ -307,3 +307,85 @@ async fn private_names_stay_out_of_the_open_state_and_pages_carry_the_policy() {
     assert!(!std::fs::read_to_string(d.path().join("state/recent.json")).unwrap().contains("Money"));
     assert!(private_root(&st.store.root).join("Money/Budget.md").is_file());
 }
+
+// ---------- found in review ----------
+
+#[test]
+fn the_private_root_is_beside_the_open_one_even_with_a_trailing_slash() {
+    assert_eq!(private_root(std::path::Path::new("/a/root/")), std::path::Path::new("/a/root-private"));
+    assert_eq!(private_root(std::path::Path::new("/a/./root")), std::path::Path::new("/a/root-private"));
+}
+
+#[test]
+fn delete_never_removes_what_the_history_could_not_keep() {
+    let (_d, s) = store();
+    // A folder that git was told to ignore is kept in the history all the same.
+    std::fs::write(s.root.join(".git/info/exclude"), "Build/\n").unwrap();
+    s.create_folder("", "Build").unwrap();
+    s.create_note("Build", "Plan", "keep me").unwrap();
+    s.delete(&Target::Folder("Build".into())).unwrap();
+    assert!(!s.abs("Build").exists());
+    let shown = Command::new("git").arg("-C").arg(&s.root).args(["show", "HEAD~1:Build/Plan.md"]).output().unwrap();
+    assert_eq!(String::from_utf8_lossy(&shown.stdout), "keep me");
+    // A folder with a git repository of its own can't be: refuse, and touch nothing.
+    s.create_folder("", "Vault").unwrap();
+    s.create_note("Vault", "Diary", "words").unwrap();
+    let v = s.abs("Vault");
+    for a in [vec!["init", "-q"], vec!["-c", "user.name=x", "-c", "user.email=x@localhost", "commit", "-q", "--allow-empty", "-m", "x"]] {
+        assert!(Command::new("git").arg("-C").arg(&v).args(a).status().unwrap().success());
+    }
+    let e = s.delete(&Target::Folder("Vault".into())).unwrap_err().to_string();
+    assert!(e.contains("history can't keep"), "{e}");
+    assert_eq!(std::fs::read_to_string(v.join("Diary.md")).unwrap(), "words");
+}
+
+#[test]
+fn a_name_with_a_star_or_brackets_means_only_itself() {
+    let (_d, s) = store();
+    s.create_note("Home", "What now", "a").unwrap();
+    s.create_note("Home", "What*", "b").unwrap();
+    vcanvas::git::commit_all(&s.root).unwrap();
+    s.delete(&Target::Note("Home/What*.md".into())).unwrap();
+    let left = Command::new("git").arg("-C").arg(&s.root).args(["ls-tree", "-r", "--name-only", "HEAD"]).output().unwrap();
+    assert!(String::from_utf8_lossy(&left.stdout).contains("Home/What now.md"));
+}
+
+#[test]
+fn a_picture_that_waited_for_a_move_does_not_bring_the_folder_back() {
+    let (_d, s) = store();
+    let n = s.create_note("Home", "Trip", "").unwrap();
+    let l = s.lock().unwrap();
+    let t = { let (s, n) = (s.clone(), n.clone()); std::thread::spawn(move || s.add_asset(&n, "a.png", PNG)) };
+    std::thread::sleep(std::time::Duration::from_millis(200));
+    std::fs::rename(s.abs("Home"), s.root.with_file_name("elsewhere")).unwrap();
+    drop(l);
+    assert!(t.join().unwrap().is_err());
+    assert!(!s.abs("Home").exists());
+}
+
+#[tokio::test]
+async fn a_lost_top_level_note_is_written_again_in_the_private_root() {
+    let (_d, st) = app_state();
+    let (c, _, b) = call(&st, "PUT", "/api/note?path=Diary.md", Some(json!({"text": "dear", "base": ""}))).await;
+    assert_eq!(c, StatusCode::OK, "{}", String::from_utf8_lossy(&b));
+    assert!(st.space.is_private("Diary.md"));
+    assert!(!st.store.abs("Diary.md").exists());
+}
+
+#[tokio::test]
+async fn the_open_recent_list_forgets_what_moved_to_a_private_folder() {
+    let (_d, st) = app_state();
+    st.space.open.create_folder("", "Projects").unwrap();
+    st.space.for_new("").create_folder("", "Health").unwrap();
+    let n = st.space.open.create_note("Projects", "Resignation", "").unwrap();
+    call(&st, "POST", "/api/recent", Some(json!({"note": n}))).await;
+    let open = || std::fs::read_to_string(&st.recent.file).unwrap_or_default();
+    assert!(open().contains("Resignation"));
+    let (c, _, _) = call(&st, "POST", "/api/move", Some(json!({"kind": "note", "path": n, "dest": "Health"}))).await;
+    assert_eq!(c, StatusCode::OK);
+    assert!(!open().contains("Resignation"));
+    // A late call about something that isn't there any more is not written down anywhere.
+    call(&st, "POST", "/api/recent", Some(json!({"note": "Old health/Test results.md"}))).await;
+    call(&st, "POST", "/api/recent", Some(json!({"canvas": "Old health/scan", "page": "p"}))).await;
+    assert!(!open().contains("ealth"), "{}", open());
+}

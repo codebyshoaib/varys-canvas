@@ -442,7 +442,14 @@ struct MoveBody {
 
 async fn move_to(State(st): State<Arc<AppState>>, Json(b): Json<MoveBody>) -> ApiResult<Json<Value>> {
     let s = st.clone();
-    let t = blocking(move || s.space.move_to(&b.t.target()?, &b.dest)).await?;
+    let t = blocking(move || {
+        let t = b.t.target()?;
+        let from = s.space.of(t.path());
+        let landed = s.space.move_to(&t, &b.dest)?;
+        s.recent_of(from).forget(&t)?;
+        Ok(landed)
+    })
+    .await?;
     st.emit(Event::Tree);
     Ok(Json(target_json(&t)))
 }
@@ -481,9 +488,17 @@ struct RecentBody {
 
 async fn touch_recent(State(st): State<Arc<AppState>>, Json(b): Json<RecentBody>) -> ApiResult<Json<Value>> {
     let s = st.clone();
-    blocking(move || match &b.note {
-        Some(n) => s.recent_of(s.space.of(n)).touch_note(&crate::store::check_rel(n)?),
-        None => s.recent_of(s.space.of(&b.canvas)).touch(&crate::store::check_rel(&b.canvas)?, &b.page),
+    blocking(move || {
+        let path = crate::store::check_rel(b.note.as_ref().unwrap_or(&b.canvas))?;
+        let store = s.space.of(&path);
+        // Under the lock, and only for what is still there: a late call must not write the name of
+        // something that has just become private into the open list.
+        let _l = store.lock()?;
+        match &b.note {
+            Some(_) if store.is_note(&path) => s.recent_of(store).touch_note(&path),
+            None if store.is_canvas(&path) => s.recent_of(store).touch(&path, &b.page),
+            _ => Ok(()),
+        }
     })
     .await?;
     Ok(Json(json!({"ok": true})))
@@ -515,7 +530,14 @@ struct PutNote {
 async fn put_note(State(st): State<Arc<AppState>>, Query(q): Query<NoteQ>, Json(b): Json<PutNote>) -> ApiResult<Json<Value>> {
     let s = st.clone();
     let path = q.path.clone();
-    let hash = blocking(move || s.space.of(&path).write_note(&path, &b.text, &b.base)).await?;
+    let hash = blocking(move || {
+        // A note that is gone and is written again goes where a new one would: at the top level that
+        // is the private root, and nothing on the disk says any more which one it was in.
+        let gone = b.base.is_empty() && s.space.stores().iter().all(|x| !x.is_note(&path));
+        let store = if gone { s.space.for_new(&crate::store::parent_rel(&path)) } else { s.space.of(&path) };
+        store.write_note(&path, &b.text, &b.base)
+    })
+    .await?;
     st.emit(Event::NoteSaved { path: q.path, hash: hash.clone(), client: b.client });
     Ok(Json(json!({"hash": hash})))
 }
@@ -589,7 +611,7 @@ async fn set_private(State(st): State<Arc<AppState>>, Json(b): Json<PrivateBody>
         // The folder's names leave the list of the root it left.
         let left = if b.private { Some(&s.space.open) } else { s.space.private.as_ref() };
         if let Some(left) = left {
-            s.recent_of(left).forget(&b.path)?;
+            s.recent_of(left).forget(&Target::Folder(crate::store::check_rel(&b.path)?))?;
         }
         Ok(())
     })
@@ -702,17 +724,18 @@ fn spawn_committer(st: Arc<AppState>) {
             st.cadence.lock().unwrap().committed();
             let s = st.clone();
             let r = tokio::task::spawn_blocking(move || {
-                let mut any = false;
+                // Each root by itself: trouble in one must not stop the other's history.
                 for store in s.space.stores() {
-                    let _l = store.lock()?;
-                    any |= crate::git::commit_all_as(&store.root, store.known.as_ref())?;
+                    let r = store.lock().and_then(|_l| crate::git::commit_all_as(&store.root, store.known.as_ref()));
+                    if let Err(e) = r {
+                        eprintln!("vcanvas: commit failed in {}: {e:#}", store.root.display());
+                        s.cadence.lock().unwrap().changed(Instant::now()); // try again after a quiet minute
+                    }
                 }
-                anyhow::Ok(any)
             })
             .await;
             match r {
-                Ok(Ok(_)) => st.emit(Event::Status),
-                Ok(Err(e)) => eprintln!("vcanvas: commit failed: {e:#}"),
+                Ok(()) => st.emit(Event::Status),
                 Err(e) => eprintln!("vcanvas: commit failed: {e}"),
             }
         }

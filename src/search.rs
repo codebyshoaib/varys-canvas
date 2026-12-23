@@ -119,11 +119,13 @@ fn walk(store: &Store, nodes: &[Node], place: &str, terms: &Terms, out: &mut Res
                 }
                 let here = if place.is_empty() { title.clone() } else { format!("{place} / {title}") };
                 for p in pages {
-                    let text = store.read_page(path, &p.id).map(|(d, _)| board_text(&d)).unwrap_or_default();
-                    if terms.all_in(&fold(&text)) {
-                        out.boards.push(hit("page", path, Some(&p.id), &p.title, &here, terms.snippet(&text)));
-                    } else if terms.all_in(&fold(&p.title)) {
+                    if terms.all_in(&fold(&p.title)) {
                         out.names.push(hit("page", path, Some(&p.id), &p.title, &here, String::new()));
+                        continue;
+                    }
+                    let text = store.read_page(path, &p.id).map(|(d, _)| board_text(&d)).unwrap_or_default();
+                    if terms.all_in(&fold(&format!("{}\n{text}", p.title))) {
+                        out.boards.push(hit("page", path, Some(&p.id), &p.title, &here, terms.snippet(&text)));
                     }
                 }
             }
