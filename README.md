@@ -21,12 +21,15 @@ its own.
   the bar above the keyboard on a phone. Opening a note never changes its file, and an edit rewrites
   only the block you touched, so front matter, `[[links]]` and callouts stay as they were written.
   ⋯ › *Edit as plain Markdown* shows the raw text.
-- **Boards in notes.** `![[Canvas/Page]]` draws the board in the note, and draws it again when the
-  board changes. *Open board* goes to it.
+- **Boards in notes.** `/board` puts a new board in the text, and `![[Canvas/Page]]` shows one you
+  have. Click it to draw on it right there; Esc or a click outside goes back to writing. *Full size*
+  opens it over the note, and *Done* returns to the same line.
+- **Tabs and a way back.** Open notes and boards stay in tabs. Back and Forward (Alt+←, Alt+→) and
+  the path above the page go back to where you were.
 - **Boards.** Canvases hold pages, the way tldraw groups them. *Sticky note* drops one on the board,
   ready to type in.
-- **Folders** hold both, with recent items, drag to move, and a ⋯ menu (Rename, Move to…, Duplicate,
-  Delete) on every row.
+- **Folders** hold both, with drag to move, and a ⋯ menu (Rename, Move to…, Duplicate, Delete) on
+  every row.
 - **Search** over names, the text of notes and the text on boards. It reads the files each time;
   there is no index to go stale.
 - **Private folders** that `vcanvas` commands leave out.
@@ -67,7 +70,7 @@ This repository is the program only. It comes with nobody's folders, notes or bo
 never become part of it:
 
 - **You start empty.** The first run makes an empty data folder, `~/varys-canvases`, and
-  `~/varys-canvases-private` beside it for private folders. Make your first folder with **+ New**.
+  `~/varys-canvases-private` beside it for private folders. Make your first folder with the folder button above the list.
 - **Your files stay on your machine**, in that data folder, as plain Markdown and `.excalidraw` files
   with a local git history that has no remote. Installing a new version or deleting your clone
   doesn't touch them. Back the two folders up as you would any others.
