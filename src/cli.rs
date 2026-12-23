@@ -1,6 +1,7 @@
 //! `vcanvas`: the server and the agents' drawing commands, in one binary.
 
-use crate::store::{Node, Store, Target, AGENT, OPERATOR};
+use crate::space::private_root;
+use crate::store::{enc, in_private, Conflict, Node, Store, Target, AGENT, OPERATOR};
 use anyhow::{anyhow, bail, Context, Result};
 use clap::{Parser, Subcommand};
 use serde_json::{json, Value};
@@ -9,7 +10,7 @@ use std::path::PathBuf;
 use std::time::SystemTime;
 
 #[derive(Parser)]
-#[command(name = "vcanvas", version, about = "Varys Canvas: Excalidraw boards in folders, canvases and pages, on this computer only.")]
+#[command(name = "vcanvas", version, about = "Varys Canvas: Excalidraw boards and Markdown notes in folders, on this computer only.")]
 pub struct Cli {
     /// Where the boards live (default: $VCANVAS_ROOT or ~/varys-canvases).
     #[arg(long, global = true)]
@@ -48,7 +49,7 @@ pub enum Cmd {
         #[arg(long)]
         force: bool,
     },
-    /// List folders, canvases and pages.
+    /// List folders, canvases, pages and notes (private folders are left out).
     Ls {
         path: Option<String>,
         #[arg(long)]
@@ -67,7 +68,7 @@ pub enum Cmd {
         #[arg(long)]
         dark: bool,
     },
-    /// Print the link to a folder, canvas or page.
+    /// Print the link to a folder, canvas, page or note.
     Link {
         path: String,
     },
@@ -76,7 +77,11 @@ pub enum Cmd {
 pub fn main() -> Result<i32> {
     let cli = Cli::parse();
     let root = cli.root.clone().unwrap_or_else(Store::default_root);
-    let store = Store::new(&root);
+    if in_private(&root) {
+        bail!("that isn't a place vcanvas can use");
+    }
+    // Knowing the private root only keeps new names clear of it; nothing in it is ever read.
+    let store = Store::new(&root).with_peer(Some(private_root(&root)));
     let rt = tokio::runtime::Runtime::new()?;
     match cli.cmd {
         Cmd::Serve { port } => rt.block_on(serve(root, port)).map(|_| 0),
@@ -104,14 +109,21 @@ pub fn main() -> Result<i32> {
         }
         Cmd::Write { page, from, force } => {
             let (canvas, id) = store.resolve_page(&page)?;
-            let pm = store.page_meta(&canvas, &id)?;
+            let (pm, base) = store.page_version(&canvas, &id)?;
             if pm.by == OPERATOR && !force {
                 eprintln!("refused: \"{}\" was last edited by the operator.", pm.title);
                 eprintln!("Add a page instead (vcanvas page …), or pass --force if asked to.");
                 return Ok(2);
             }
             let doc = rt.block_on(input_doc(&store, &from))?;
-            store.write_page(&canvas, &id, &doc, None, AGENT)?;
+            if let Err(e) = store.write_page(&canvas, &id, &doc, Some(&base), AGENT) {
+                if e.downcast_ref::<Conflict>().is_none() {
+                    return Err(e);
+                }
+                eprintln!("refused: \"{}\" changed while this drawing was being made. Nothing was written.", pm.title);
+                eprintln!("Look at the page again (vcanvas export …), then write again if it still fits.");
+                return Ok(2);
+            }
             println!("wrote \"{}\" ({})", pm.title, count(&doc));
             println!("{}", local_url(&Target::Page(canvas, id)));
             Ok(0)
@@ -129,6 +141,9 @@ pub fn main() -> Result<i32> {
             let (doc, _) = store.read_page(&canvas, &id)?;
             let bytes = rt.block_on(crate::headless::export(root.clone(), doc, fmt, dark))?;
             let out = out.unwrap_or_else(|| PathBuf::from(format!("{id}.{fmt}")));
+            if in_private(&out) {
+                bail!("vcanvas can't write to {}", out.display());
+            }
             std::fs::write(&out, &bytes).with_context(|| format!("writing {}", out.display()))?;
             match image_size(&bytes, fmt) {
                 Some((w, h)) => println!("wrote {} ({w}×{h})", out.display()),
@@ -151,9 +166,9 @@ pub fn main() -> Result<i32> {
 }
 
 async fn serve(root: PathBuf, port: u16) -> Result<()> {
-    let st = crate::server::AppState::new(root.clone(), crate::store::Recent::default_dir());
+    let st = crate::server::AppState::with_private(root.clone(), crate::store::Recent::default_dir());
     let (addr, h) = crate::server::start(st, crate::server::ServeOpts { port, watch: true }).await?;
-    eprintln!("Varys Canvas on http://{addr}/ (boards in {})", root.display());
+    eprintln!("Varys Canvas on http://{addr}/ (boards and notes in {}, private ones in {})", root.display(), private_root(&root).display());
     h.await?;
     Ok(())
 }
@@ -167,7 +182,7 @@ fn new_canvas(store: &Store, path: &str) -> Result<String> {
     store.ensure_root()?;
     let folder_rel = match store.resolve_folder(folder)? {
         Some(f) => f,
-        None => store.ensure_folders(&folder.split('/').map(|s| crate::store::clean_name(s)).collect::<Result<Vec<_>>>()?.join("/"))?,
+        None => store.ensure_folders(&folder.split('/').map(crate::store::clean_folder).collect::<Result<Vec<_>>>()?.join("/"))?,
     };
     store.create_canvas(&folder_rel, title, None, AGENT)
 }
@@ -178,6 +193,9 @@ fn read_from(from: &str) -> Result<Value> {
         std::io::stdin().read_to_string(&mut s)?;
         s
     } else {
+        if in_private(std::path::Path::new(from)) {
+            bail!("vcanvas can't read {from}");
+        }
         std::fs::read_to_string(from).with_context(|| format!("reading {from}"))?
     };
     serde_json::from_str(&s).context("the input isn't JSON")
@@ -224,22 +242,9 @@ fn count(doc: &Value) -> String {
 
 // ---------- links ----------
 
-fn enc(s: &str) -> String {
-    let mut o = String::new();
-    for b in s.bytes() {
-        if b.is_ascii_alphanumeric() || b"-_.~".contains(&b) {
-            o.push(b as char);
-        } else {
-            o.push_str(&format!("%{b:02X}"));
-        }
-    }
-    o
-}
-
 pub fn fragment(t: &Target) -> String {
     let (path, page) = match t {
-        Target::Folder(p) => (p.clone(), None),
-        Target::Canvas(p) => (p.clone(), None),
+        Target::Folder(p) | Target::Canvas(p) | Target::Note(p) => (p.clone(), None),
         Target::Page(p, id) => (p.clone(), Some(id.clone())),
     };
     let mut segs: Vec<String> = path.split('/').filter(|s| !s.is_empty()).map(enc).collect();
@@ -299,6 +304,15 @@ fn ls(store: &Store, path: &str, as_json: bool) -> Result<()> {
                 println!("  {:w$}   {:8}   edited {}", p.title, p.by, ago(&p.updated), w = w);
             }
         }
+        Target::Note(rel) => {
+            let title = crate::store::note_title(&rel);
+            let updated = store.note_updated(&rel);
+            if as_json {
+                println!("{}", serde_json::to_string_pretty(&json!({"type": "note", "path": rel, "title": title, "updated": updated}))?);
+            } else {
+                println!("{rel}   note   edited {}", ago(&updated));
+            }
+        }
         Target::Folder(rel) => {
             let mut nodes = store.tree()?;
             let mut prefix = String::new();
@@ -329,7 +343,10 @@ fn ls(store: &Store, path: &str, as_json: bool) -> Result<()> {
 fn print_nodes(nodes: &[Node], depth: usize) {
     let w = nodes
         .iter()
-        .filter_map(|n| if let Node::Canvas { title, .. } = n { Some(title.chars().count()) } else { None })
+        .filter_map(|n| match n {
+            Node::Canvas { title, .. } | Node::Note { title, .. } => Some(title.chars().count()),
+            Node::Folder { .. } => None,
+        })
         .max()
         .unwrap_or(0);
     for n in nodes {
@@ -343,6 +360,9 @@ fn print_nodes(nodes: &[Node], depth: usize) {
                 let np = format!("{} page{}", pages.len(), if pages.len() == 1 { "" } else { "s" });
                 println!("{pad}{title:w$}   {np:8}   edited {}", ago(updated), w = w);
             }
+            Node::Note { title, updated, .. } => {
+                println!("{pad}{title:w$}   {:8}   edited {}", "note", ago(updated), w = w);
+            }
         }
     }
 }
@@ -355,12 +375,12 @@ const SEED_BOARD: &str = include_str!("../seed/varys-task-flow.json");
 pub async fn seed(store: &Store) -> Result<()> {
     store.ensure_root()?;
     for f in SEED_FOLDERS {
-        if store.resolve_folder(f)?.is_none() {
+        if store.resolve_folder(f)?.is_none() && !store.taken(f) {
             store.create_folder("", f)?;
             println!("made folder {f}");
         }
     }
-    if store.resolve_canvas("Varys/Varys task flow")?.is_none() {
+    if store.resolve_folder("Varys")?.is_some() && store.resolve_canvas("Varys/Varys task flow")?.is_none() {
         let board: Value = serde_json::from_str(SEED_BOARD)?;
         let elements = crate::headless::convert(store.root.clone(), board["elements"].clone()).await?;
         let rel = store.create_canvas("Varys", "Varys task flow", None, OPERATOR)?;

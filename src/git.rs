@@ -64,8 +64,9 @@ pub fn changed(root: &Path) -> Result<Vec<String>> {
     Ok(v)
 }
 
-/// "operator: Varys/Varys task flow › Task flow" style lines for the changed pages.
-pub fn describe(root: &Path, paths: &[String]) -> (String, String) {
+/// "operator: Varys/Varys task flow › Task flow" style lines for the changed pages and notes. A
+/// note keeps no record of who wrote it, so `known` (what the app itself saved) tells.
+pub fn describe(root: &Path, paths: &[String], known: Option<&crate::store::Known>) -> (String, String) {
     let store = crate::store::Store::new(root);
     let mut by_who: BTreeMap<String, Vec<String>> = BTreeMap::new();
     let mut other = 0usize;
@@ -81,8 +82,18 @@ pub fn describe(root: &Path, paths: &[String]) -> (String, String) {
                 }
             }
             by_who.entry("removed".into()).or_default().push(path.to_string());
-        } else if file == "canvas.json" || file == ".gitignore" {
-            // titles and page order: told by the page lines
+        } else if file.ends_with(".md") && !store.is_canvas(dir) {
+            let who = match std::fs::read(root.join(path)) {
+                Err(_) => "removed",
+                Ok(b) => {
+                    let h = crate::store::hash_bytes(&b);
+                    let ours = known.is_some_and(|k| k.lock().unwrap().get(&root.join(path)) == Some(&h));
+                    if ours { crate::store::OPERATOR } else { "on disk" }
+                }
+            };
+            by_who.entry(who.into()).or_default().push(path.trim_end_matches(".md").to_string());
+        } else if file == "canvas.json" || file == ".gitignore" || dir.ends_with(crate::store::ASSETS_SUFFIX) {
+            // titles, page order and pictures: told by the page and note lines
         } else {
             other += 1;
         }
@@ -107,12 +118,16 @@ pub fn describe(root: &Path, paths: &[String]) -> (String, String) {
 
 /// Commits everything that changed. Returns false when there was nothing to commit.
 pub fn commit_all(root: &Path) -> Result<bool> {
+    commit_all_as(root, None)
+}
+
+pub fn commit_all_as(root: &Path, known: Option<&crate::store::Known>) -> Result<bool> {
     ensure_repo(root)?;
     let paths = changed(root)?;
     if paths.is_empty() {
         return Ok(false);
     }
-    let (subject, body) = describe(root, &paths);
+    let (subject, body) = describe(root, &paths, known);
     let mut c = git(root);
     c.args(["add", "-A"]);
     run(c)?;

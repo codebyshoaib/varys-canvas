@@ -177,3 +177,111 @@ fn seed_makes_generic_folders_and_the_sample_board() {
     assert_eq!(names.len(), 3, "only the three starting folders: {names:?}");
     assert!(s.resolve_canvas("Varys/Varys task flow").unwrap().is_some());
 }
+
+/// The agent reads the page, the operator edits it, then the agent's drawing arrives: refused.
+#[test]
+fn write_is_refused_when_the_page_changed_after_it_was_read() {
+    let e = Env::new();
+    e.cmd().args(["new", "Varys/Flow"]).assert().success();
+    let s = e.store();
+    s.add_page("Varys/flow", "Mine", full_doc(2), "agent").unwrap();
+    for force in [false, true] {
+        let mut c = std::process::Command::new(assert_cmd::cargo::cargo_bin("vcanvas"));
+        c.env("HOME", e.d.path()).env("VCANVAS_STATE", e.d.path().join("state")).arg("--root").arg(e.root());
+        c.args(["write", "Varys/Flow/Mine", "--from", "-"]);
+        if force {
+            c.arg("--force");
+        }
+        let mut child = c.stdin(std::process::Stdio::piped()).stderr(std::process::Stdio::piped()).stdout(std::process::Stdio::piped()).spawn().unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(500)); // it has read the page and waits for the drawing
+        s.write_page("Varys/flow", "mine", &full_doc(if force { 4 } else { 3 }), None, OPERATOR).unwrap();
+        use std::io::Write;
+        child.stdin.take().unwrap().write_all(full_doc(9).to_string().as_bytes()).unwrap();
+        let out = child.wait_with_output().unwrap();
+        assert_eq!(out.status.code(), Some(2), "{}", String::from_utf8_lossy(&out.stderr));
+        assert!(String::from_utf8_lossy(&out.stderr).contains("changed while"));
+        let (doc, _) = s.read_page("Varys/flow", "mine").unwrap();
+        assert_eq!(doc["elements"].as_array().unwrap().len(), if force { 4 } else { 3 }, "the operator's edit is kept");
+        s.write_page("Varys/flow", "mine", &full_doc(2), None, "agent").unwrap();
+    }
+}
+
+/// Private folders: nothing from them in any command's output, and no way to write there.
+#[test]
+fn private_folders_are_left_out_of_everything() {
+    let e = Env::new();
+    let sp = vcanvas::space::Space::with_private(e.root(), Default::default());
+    sp.ensure_roots().unwrap();
+    sp.open.create_folder("", "Work").unwrap();
+    sp.open.create_note("Work", "Plan", "hello").unwrap();
+    let p = sp.private.clone().unwrap();
+    p.create_folder("", "Money").unwrap();
+    p.create_note("Money", "Zebra budget", "rent").unwrap();
+    p.create_canvas("Money", "Zebra board", Some("Zebra page"), OPERATOR).unwrap();
+    p.create_note("", "Zebra loose", "").unwrap();
+    let private_files = |p: &Store| {
+        let out = std::process::Command::new("find").arg(&p.root).args(["-not", "-path", "*/.git/*", "-type", "f", "-exec", "sha256sum", "{}", "+"]).output().unwrap();
+        String::from_utf8(out.stdout).unwrap()
+    };
+    let before = private_files(&p);
+    let f = e.file("d.excalidraw", &full_doc(1));
+    let proot = p.root.to_string_lossy().to_string();
+    let parent = e.d.path().to_string_lossy().to_string();
+    let inside = format!("{proot}/Money");
+    let pfile = format!("{proot}/Money/zebra-board/zebra-page.excalidraw");
+
+    // (arguments, should it work)
+    let cases: Vec<(Vec<&str>, bool)> = vec![
+        (vec!["ls"], true),
+        (vec!["ls", "--json"], true),
+        (vec!["ls", "Work"], true),
+        (vec!["link", "Work/Plan"], true),
+        (vec!["--root", &parent, "ls", "--json"], true),
+        (vec!["ls", "Money"], false),
+        (vec!["ls", "money"], false),
+        (vec!["ls", "Money/zebra-board"], false),
+        (vec!["link", "Money"], false),
+        (vec!["link", "Money/Z"], false),
+        (vec!["export", "Money/z/z", "--svg"], false),
+        (vec!["new", "Money/Agent board"], false),
+        (vec!["new", "MONEY/Agent board"], false),
+        (vec!["page", "Money/Agent board", "P", "--from", &f], false),
+        (vec!["write", "Money/z/z", "--from", &f, "--force"], false),
+        (vec!["page", "Work/Copy", "P", "--from", &pfile], false),
+        (vec!["--root", &proot, "ls"], false),
+        (vec!["--root", &inside, "ls"], false),
+        (vec!["--root", &proot, "new", "X"], false),
+    ];
+    for (args, ok) in cases {
+        let out = if args[0] == "--root" {
+            let mut c = Command::cargo_bin("vcanvas").unwrap();
+            c.env("HOME", e.d.path()).env("VCANVAS_STATE", e.d.path().join("state")).args(&args).output().unwrap()
+        } else {
+            e.cmd().args(&args).output().unwrap()
+        };
+        let said = format!("{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
+        assert_eq!(out.status.success(), ok, "{args:?}: {said}");
+        // Its own words aside, no command may name what is in there.
+        let echoed = args.iter().any(|a| a.contains("zebra"));
+        assert!(echoed || !said.to_lowercase().contains("zebra"), "{args:?} said: {said}");
+        if ok {
+            assert!(!said.contains("Money"), "{args:?} said: {said}");
+        }
+    }
+    // A private name and a name that doesn't exist get the same answer.
+    let say = |a: &str| String::from_utf8(e.cmd().args(["ls", a]).output().unwrap().stderr).unwrap().replace(a, "X");
+    assert_eq!(say("Money"), say("Nowhere"));
+    assert_eq!(private_files(&p), before, "nothing in there changed");
+}
+
+#[test]
+fn ls_and_link_know_notes() {
+    let e = Env::new();
+    let s = e.store();
+    s.ensure_root().unwrap();
+    s.create_folder("", "Home").unwrap();
+    s.create_note("Home", "Garden shed", "secret text").unwrap();
+    e.cmd().args(["ls"]).assert().success().stdout(contains("Garden shed   note"));
+    e.cmd().args(["ls", "home/garden shed"]).assert().success().stdout(contains("Home/Garden shed.md"));
+    e.cmd().args(["link", "Home/Garden shed"]).assert().success().stdout(contains("#/Home/Garden%20shed.md"));
+}

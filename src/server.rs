@@ -3,9 +3,10 @@
 //! or without a /canvas prefix; every URL the page uses is relative.
 
 use crate::git::Cadence;
+use crate::space::Space;
 use crate::store::{Conflict, Known, PageMeta, Recent, Store, Target};
 use anyhow::{anyhow, Result};
-use axum::body::Body;
+use axum::body::{Body, Bytes};
 use axum::extract::{Path as AxPath, Query, Request, State};
 use axum::http::{header, HeaderValue, Method, StatusCode, Uri};
 use axum::middleware::{self, Next};
@@ -38,6 +39,12 @@ pub const LOGIN_HEADER: &str = "tailscale-user-login";
 pub enum Event {
     Tree,
     PageChanged { canvas: String, page: String, hash: String, by: String },
+    /// The app itself saved a page: pictures of it in open notes are drawn again.
+    PageSaved { canvas: String, page: String },
+    /// Someone else wrote a note's file.
+    NoteChanged { path: String, hash: String },
+    /// A browser saved a note; `client` says which, so the others can take it.
+    NoteSaved { path: String, hash: String, client: String },
     Status,
 }
 
@@ -54,6 +61,8 @@ pub struct Tailnet {
 }
 
 pub struct AppState {
+    /// Both roots; `store` is the open one.
+    pub space: Space,
     pub store: Store,
     pub recent: Recent,
     pub events: broadcast::Sender<Event>,
@@ -64,11 +73,19 @@ pub struct AppState {
 }
 
 impl AppState {
+    /// The open root only.
     pub fn new(root: std::path::PathBuf, state_dir: std::path::PathBuf) -> Arc<Self> {
-        let known: Known = Arc::new(Mutex::new(HashMap::new()));
+        Self::over(Space::open_only(root, Known::default()), state_dir)
+    }
+    /// The open root and the private one beside it: what the app itself runs with.
+    pub fn with_private(root: std::path::PathBuf, state_dir: std::path::PathBuf) -> Arc<Self> {
+        Self::over(Space::with_private(root, Known::default()), state_dir)
+    }
+    fn over(space: Space, state_dir: std::path::PathBuf) -> Arc<Self> {
         let (tx, _) = broadcast::channel(256);
         Arc::new(AppState {
-            store: Store::new(root).with_known(known),
+            store: space.open.clone(),
+            space,
             recent: Recent::new(state_dir),
             events: tx,
             jobs: Mutex::new(HashMap::new()),
@@ -76,6 +93,10 @@ impl AppState {
             port: RwLock::new(0),
             tailnet: RwLock::new(Tailnet::default()),
         })
+    }
+    /// The recent list of the root `s`: the private one keeps its own.
+    fn recent_of(&self, s: &Store) -> Recent {
+        if s.root == self.store.root { Recent { file: self.recent.file.clone() } } else { Recent::new(s.root.join(".state")) }
     }
     pub fn emit(&self, e: Event) {
         let _ = self.events.send(e);
@@ -118,6 +139,10 @@ pub fn router(st: Arc<AppState>) -> Router {
         .route("/api/duplicate", post(duplicate))
         .route("/api/delete", post(delete))
         .route("/api/recent", post(touch_recent))
+        .route("/api/note", get(get_note).put(put_note).post(new_note))
+        .route("/api/asset", get(get_asset).post(put_asset))
+        .route("/api/search", get(search))
+        .route("/api/private", post(set_private))
         .route("/api/events", get(events))
         .route("/api/job/{token}", get(job_get).post(job_put))
         .route("/__vc_slash", get(|| async { Redirect::permanent("canvas/") }))
@@ -180,6 +205,21 @@ async fn guard(State(st): State<Arc<AppState>>, req: Request, next: Next) -> Res
     if !ok {
         return (StatusCode::FORBIDDEN, "Varys Canvas answers this computer, and your own tailnet login, only.\n").into_response();
     }
+    let mut res = guarded(req, next).await;
+    let h = res.headers_mut();
+    h.entry(header::CONTENT_SECURITY_POLICY).or_insert(HeaderValue::from_static(CSP));
+    h.insert(header::REFERRER_POLICY, HeaderValue::from_static("no-referrer"));
+    // Browsers look up the hosts of links on a page ahead of a click; that would leave the computer.
+    h.insert(header::X_DNS_PREFETCH_CONTROL, HeaderValue::from_static("off"));
+    res
+}
+
+/// Nothing on a page may load from, or send to, any other host.
+const CSP: &str = "default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; \
+    img-src 'self' data: blob:; media-src 'self' data: blob:; font-src 'self' data:; connect-src 'self' data: blob:; \
+    worker-src 'self' blob:; manifest-src 'self'; object-src 'none'; frame-src 'none'; base-uri 'none'; form-action 'none'";
+
+async fn guarded(req: Request, next: Next) -> Response {
     let m = req.method().clone();
     if m != Method::GET && m != Method::HEAD && req.headers().get(WRITE_HEADER).map(|v| v.as_bytes()) != Some(b"1") {
         return (StatusCode::FORBIDDEN, "missing write header\n").into_response();
@@ -213,6 +253,8 @@ async fn static_file(uri: Uri) -> Response {
 struct RecentOut {
     canvas: String,
     page: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    note: Option<String>,
     at: u64,
     title: String,
     page_title: String,
@@ -221,19 +263,23 @@ struct RecentOut {
 async fn tree(State(st): State<Arc<AppState>>) -> ApiResult<Json<Value>> {
     let s = st.clone();
     let (tree, recent, last) = blocking(move || {
-        let tree = s.store.tree()?;
-        let recent: Vec<RecentOut> = s
-            .recent
-            .existing(&s.store)
-            .into_iter()
-            .filter_map(|e| {
-                let m = s.store.read_meta(&e.canvas).ok()?;
+        let tree = s.space.tree()?;
+        let mut recent: Vec<RecentOut> = vec![];
+        for store in s.space.stores() {
+            recent.extend(s.recent_of(store).existing(store).into_iter().filter_map(|e| {
+                if let Some(n) = e.note {
+                    let title = crate::store::note_title(&n);
+                    return Some(RecentOut { canvas: String::new(), page: String::new(), note: Some(n), at: e.at, title, page_title: String::new() });
+                }
+                let m = store.read_meta(&e.canvas).ok()?;
                 let pt = m.pages.iter().find(|p| p.id == e.page).map(|p| p.title.clone()).unwrap_or_default();
-                Some(RecentOut { canvas: e.canvas, page: e.page, at: e.at, title: m.title, page_title: pt })
-            })
-            .take(5)
-            .collect();
-        Ok((tree, recent, crate::git::last_commit(&s.store.root)))
+                Some(RecentOut { canvas: e.canvas, page: e.page, note: None, at: e.at, title: m.title, page_title: pt })
+            }));
+        }
+        recent.sort_by_key(|r| std::cmp::Reverse(r.at));
+        recent.truncate(5);
+        let last = s.space.stores().iter().filter_map(|x| crate::git::last_commit(&x.root)).max();
+        Ok((tree, recent, last))
     })
     .await?;
     let dirty = st.cadence.lock().unwrap().dirty();
@@ -249,10 +295,11 @@ struct PageQ {
 async fn get_page(State(st): State<Arc<AppState>>, Query(q): Query<PageQ>) -> ApiResult<Json<Value>> {
     let s = st.clone();
     blocking(move || {
-        let (doc, hash) = s.store.read_page(&q.canvas, &q.page)?;
-        let meta = s.store.read_meta(&q.canvas)?;
+        let store = s.space.of(&q.canvas);
+        let (doc, hash) = store.read_page(&q.canvas, &q.page)?;
+        let meta = store.read_meta(&q.canvas)?;
         let pm = meta.pages.iter().find(|p| p.id == q.page).cloned();
-        Ok(Json(json!({"doc": doc, "hash": hash, "page": pm, "canvasTitle": meta.title, "path": s.store.display_path(&q.canvas)})))
+        Ok(Json(json!({"doc": doc, "hash": hash, "page": pm, "canvasTitle": meta.title, "path": store.display_path(&q.canvas)})))
     })
     .await
 }
@@ -260,7 +307,8 @@ async fn get_page(State(st): State<Arc<AppState>>, Query(q): Query<PageQ>) -> Ap
 #[derive(Deserialize)]
 struct PutBody {
     doc: Value,
-    base: Option<String>,
+    /// The version the edit started from: a save that doesn't name one is refused.
+    base: String,
 }
 
 /// The browser's save: the page's elements, its background and grid, and image files.
@@ -276,16 +324,14 @@ pub fn doc_from_client(doc: &Value) -> Value {
 
 async fn put_page(State(st): State<Arc<AppState>>, Query(q): Query<PageQ>, Json(b): Json<PutBody>) -> ApiResult<Json<Value>> {
     let s = st.clone();
-    let out = blocking(move || {
+    let (h, q) = blocking(move || {
         let doc = doc_from_client(&b.doc);
-        let h = s.store.write_page(&q.canvas, &q.page, &doc, b.base.as_deref(), crate::store::OPERATOR)?;
-        Ok(h)
+        let h = s.space.of(&q.canvas).write_page(&q.canvas, &q.page, &doc, Some(&b.base), crate::store::OPERATOR)?;
+        Ok((h, q))
     })
-    .await;
-    match out {
-        Ok(h) => Ok(Json(json!({"hash": h}))),
-        Err(e) => Err(e),
-    }
+    .await?;
+    st.emit(Event::PageSaved { canvas: q.canvas, page: q.page });
+    Ok(Json(json!({"hash": h})))
 }
 
 #[derive(Deserialize)]
@@ -299,7 +345,7 @@ async fn new_page(State(st): State<Arc<AppState>>, Json(b): Json<NewPage>) -> Ap
     let s = st.clone();
     let pm = blocking(move || {
         let doc = b.doc.as_ref().map(doc_from_client).unwrap_or_else(crate::store::empty_doc);
-        s.store.add_page(&b.canvas, &b.title, doc, crate::store::OPERATOR)
+        s.space.of(&b.canvas).add_page(&b.canvas, &b.title, doc, crate::store::OPERATOR)
     })
     .await?;
     st.emit(Event::Tree);
@@ -315,7 +361,7 @@ struct NewFolder {
 
 async fn new_folder(State(st): State<Arc<AppState>>, Json(b): Json<NewFolder>) -> ApiResult<Json<Value>> {
     let s = st.clone();
-    let p = blocking(move || s.store.create_folder(&b.parent, &b.name)).await?;
+    let p = blocking(move || s.space.for_new(&b.parent).create_folder(&b.parent, &b.name)).await?;
     st.emit(Event::Tree);
     Ok(Json(json!({"path": p})))
 }
@@ -330,8 +376,9 @@ struct NewCanvas {
 async fn new_canvas(State(st): State<Arc<AppState>>, Json(b): Json<NewCanvas>) -> ApiResult<Json<Value>> {
     let s = st.clone();
     let (p, page) = blocking(move || {
-        let p = s.store.create_canvas(&b.folder, &b.title, Some("Page 1"), crate::store::OPERATOR)?;
-        let page = s.store.read_meta(&p)?.pages.first().map(|x| x.id.clone()).unwrap_or_default();
+        let store = s.space.for_new(&b.folder);
+        let p = store.create_canvas(&b.folder, &b.title, Some("Page 1"), crate::store::OPERATOR)?;
+        let page = store.read_meta(&p)?.pages.first().map(|x| x.id.clone()).unwrap_or_default();
         Ok((p, page))
     })
     .await?;
@@ -353,6 +400,7 @@ impl TargetIn {
             "folder" => Target::Folder(path),
             "canvas" => Target::Canvas(path),
             "page" => Target::Page(path, self.page.clone().ok_or_else(|| anyhow!("which page?"))?),
+            "note" => Target::Note(path),
             k => return Err(anyhow!("unknown kind {k}")),
         })
     }
@@ -363,6 +411,7 @@ fn target_json(t: &Target) -> Value {
         Target::Folder(p) => json!({"kind": "folder", "path": p}),
         Target::Canvas(p) => json!({"kind": "canvas", "path": p}),
         Target::Page(p, id) => json!({"kind": "page", "path": p, "page": id}),
+        Target::Note(p) => json!({"kind": "note", "path": p}),
     }
 }
 
@@ -375,7 +424,11 @@ struct RenameBody {
 
 async fn rename(State(st): State<Arc<AppState>>, Json(b): Json<RenameBody>) -> ApiResult<Json<Value>> {
     let s = st.clone();
-    let t = blocking(move || s.store.rename(&b.t.target()?, &b.title)).await?;
+    let t = blocking(move || {
+        let t = b.t.target()?;
+        s.space.of(t.path()).rename(&t, &b.title)
+    })
+    .await?;
     st.emit(Event::Tree);
     Ok(Json(target_json(&t)))
 }
@@ -389,21 +442,29 @@ struct MoveBody {
 
 async fn move_to(State(st): State<Arc<AppState>>, Json(b): Json<MoveBody>) -> ApiResult<Json<Value>> {
     let s = st.clone();
-    let t = blocking(move || s.store.move_to(&b.t.target()?, &b.dest)).await?;
+    let t = blocking(move || s.space.move_to(&b.t.target()?, &b.dest)).await?;
     st.emit(Event::Tree);
     Ok(Json(target_json(&t)))
 }
 
 async fn duplicate(State(st): State<Arc<AppState>>, Json(b): Json<TargetIn>) -> ApiResult<Json<Value>> {
     let s = st.clone();
-    let t = blocking(move || s.store.duplicate(&b.target()?)).await?;
+    let t = blocking(move || {
+        let t = b.target()?;
+        s.space.of(t.path()).duplicate(&t)
+    })
+    .await?;
     st.emit(Event::Tree);
     Ok(Json(target_json(&t)))
 }
 
 async fn delete(State(st): State<Arc<AppState>>, Json(b): Json<TargetIn>) -> ApiResult<Json<Value>> {
     let s = st.clone();
-    blocking(move || s.store.delete(&b.target()?)).await?;
+    blocking(move || {
+        let t = b.target()?;
+        s.space.of(t.path()).delete(&t)
+    })
+    .await?;
     st.emit(Event::Tree);
     st.emit(Event::Status);
     Ok(Json(json!({"ok": true})))
@@ -411,13 +472,130 @@ async fn delete(State(st): State<Arc<AppState>>, Json(b): Json<TargetIn>) -> Api
 
 #[derive(Deserialize)]
 struct RecentBody {
+    #[serde(default)]
     canvas: String,
+    #[serde(default)]
     page: String,
+    note: Option<String>,
 }
 
 async fn touch_recent(State(st): State<Arc<AppState>>, Json(b): Json<RecentBody>) -> ApiResult<Json<Value>> {
     let s = st.clone();
-    blocking(move || s.recent.touch(&crate::store::check_rel(&b.canvas)?, &b.page)).await?;
+    blocking(move || match &b.note {
+        Some(n) => s.recent_of(s.space.of(n)).touch_note(&crate::store::check_rel(n)?),
+        None => s.recent_of(s.space.of(&b.canvas)).touch(&crate::store::check_rel(&b.canvas)?, &b.page),
+    })
+    .await?;
+    Ok(Json(json!({"ok": true})))
+}
+
+// ---------- notes ----------
+
+#[derive(Deserialize)]
+struct NoteQ {
+    path: String,
+}
+
+async fn get_note(State(st): State<Arc<AppState>>, Query(q): Query<NoteQ>) -> ApiResult<Json<Value>> {
+    blocking(move || {
+        let (text, hash) = st.space.of(&q.path).read_note(&q.path)?;
+        Ok(Json(json!({"text": text, "hash": hash, "title": crate::store::note_title(&q.path), "private": st.space.is_private(&q.path)})))
+    })
+    .await
+}
+
+#[derive(Deserialize)]
+struct PutNote {
+    text: String,
+    base: String,
+    #[serde(default)]
+    client: String,
+}
+
+async fn put_note(State(st): State<Arc<AppState>>, Query(q): Query<NoteQ>, Json(b): Json<PutNote>) -> ApiResult<Json<Value>> {
+    let s = st.clone();
+    let path = q.path.clone();
+    let hash = blocking(move || s.space.of(&path).write_note(&path, &b.text, &b.base)).await?;
+    st.emit(Event::NoteSaved { path: q.path, hash: hash.clone(), client: b.client });
+    Ok(Json(json!({"hash": hash})))
+}
+
+#[derive(Deserialize)]
+struct NewNote {
+    #[serde(default)]
+    folder: String,
+    title: String,
+    #[serde(default)]
+    text: String,
+}
+
+async fn new_note(State(st): State<Arc<AppState>>, Json(b): Json<NewNote>) -> ApiResult<Json<Value>> {
+    let s = st.clone();
+    let p = blocking(move || s.space.for_new(&b.folder).create_note(&b.folder, &b.title, &b.text)).await?;
+    st.emit(Event::Tree);
+    Ok(Json(json!({"path": p})))
+}
+
+#[derive(Deserialize)]
+struct AssetQ {
+    note: String,
+    /// GET: the picture's path, relative to the note's folder.
+    #[serde(default)]
+    src: String,
+    /// POST: the file's own name.
+    #[serde(default)]
+    name: String,
+}
+
+async fn get_asset(State(st): State<Arc<AppState>>, Query(q): Query<AssetQ>) -> Response {
+    match blocking(move || st.space.of(&q.note).read_asset(&q.note, &q.src)).await {
+        Ok((bytes, mime)) => Response::builder()
+            .header(header::CONTENT_TYPE, mime)
+            .header(header::CACHE_CONTROL, "no-cache")
+            .header("x-content-type-options", "nosniff")
+            // An SVG opened by itself is a page: give it no rights at all.
+            .header(header::CONTENT_SECURITY_POLICY, "default-src 'none'; style-src 'unsafe-inline'; img-src data:; sandbox")
+            .body(Body::from(bytes))
+            .unwrap(),
+        Err(_) => (StatusCode::NOT_FOUND, "no picture there\n").into_response(),
+    }
+}
+
+async fn put_asset(State(st): State<Arc<AppState>>, Query(q): Query<AssetQ>, body: Bytes) -> ApiResult<Json<Value>> {
+    let src = blocking(move || st.space.of(&q.note).add_asset(&q.note, &q.name, &body)).await?;
+    Ok(Json(json!({"src": src})))
+}
+
+#[derive(Deserialize)]
+struct SearchQ {
+    q: String,
+}
+
+async fn search(State(st): State<Arc<AppState>>, Query(q): Query<SearchQ>) -> ApiResult<Json<crate::search::Results>> {
+    blocking(move || Ok(Json(crate::search::search(&st.space, &q.q)))).await
+}
+
+#[derive(Deserialize)]
+struct PrivateBody {
+    path: String,
+    private: bool,
+}
+
+/// The folder switch, "Varys can read this folder".
+async fn set_private(State(st): State<Arc<AppState>>, Json(b): Json<PrivateBody>) -> ApiResult<Json<Value>> {
+    let s = st.clone();
+    blocking(move || {
+        s.space.set_private(&b.path, b.private)?;
+        // The folder's names leave the list of the root it left.
+        let left = if b.private { Some(&s.space.open) } else { s.space.private.as_ref() };
+        if let Some(left) = left {
+            s.recent_of(left).forget(&b.path)?;
+        }
+        Ok(())
+    })
+    .await?;
+    st.emit(Event::Tree);
+    st.emit(Event::Status);
     Ok(Json(json!({"ok": true})))
 }
 
@@ -493,7 +671,7 @@ pub async fn start(st: Arc<AppState>, opts: ServeOpts) -> Result<(SocketAddr, to
     let addr = listener.local_addr()?;
     *st.port.write().unwrap() = addr.port();
     if opts.watch {
-        st.store.ensure_root()?;
+        st.space.ensure_roots()?;
         crate::watch::spawn(st.clone())?;
         spawn_committer(st.clone());
         let s = st.clone();
@@ -524,8 +702,12 @@ fn spawn_committer(st: Arc<AppState>) {
             st.cadence.lock().unwrap().committed();
             let s = st.clone();
             let r = tokio::task::spawn_blocking(move || {
-                let _l = s.store.lock()?;
-                crate::git::commit_all(&s.store.root)
+                let mut any = false;
+                for store in s.space.stores() {
+                    let _l = store.lock()?;
+                    any |= crate::git::commit_all_as(&store.root, store.known.as_ref())?;
+                }
+                anyhow::Ok(any)
             })
             .await;
             match r {

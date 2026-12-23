@@ -1,7 +1,8 @@
-//! Boards on disk. The root ($VCANVAS_ROOT or ~/varys-canvases) holds folders (plain directories,
+//! Boards and notes on disk. The root ($VCANVAS_ROOT or ~/varys-canvases) holds folders (plain directories,
 //! which may nest) and canvases (a directory with a `canvas.json`). A canvas keeps its title and
 //! page order in `canvas.json` and one standard `.excalidraw` file per page. File and directory
-//! slugs are fixed at creation; renaming a canvas or page changes its title only. Every write is
+//! slugs are fixed at creation; renaming a canvas or page changes its title only. A note is a plain
+//! Markdown file, `Folder/Title.md`, with its pictures in `Folder/Title.assets/`. Every write is
 //! atomic (temporary file, then rename) and every change holds the root's lock (`.lock`), so the
 //! server and agents' CLI calls never interleave.
 
@@ -18,6 +19,10 @@ use std::time::SystemTime;
 
 pub const CANVAS_FILE: &str = "canvas.json";
 pub const PAGE_EXT: &str = "excalidraw";
+pub const NOTE_EXT: &str = "md";
+pub const ASSETS_SUFFIX: &str = ".assets";
+/// A root holding this file is private: `vcanvas` never lists it, reads it or writes to it.
+pub const PRIVATE_MARK: &str = ".private";
 pub const OPERATOR: &str = "operator";
 pub const AGENT: &str = "agent";
 
@@ -42,16 +47,61 @@ pub struct CanvasMeta {
 #[derive(Debug, Clone, Serialize)]
 #[serde(tag = "type", rename_all = "lowercase")]
 pub enum Node {
-    Folder { name: String, path: String, children: Vec<Node> },
-    Canvas { title: String, path: String, pages: Vec<PageMeta>, updated: String },
+    Folder {
+        name: String,
+        path: String,
+        children: Vec<Node>,
+        #[serde(skip_serializing_if = "std::ops::Not::not")]
+        private: bool,
+    },
+    Canvas {
+        title: String,
+        path: String,
+        pages: Vec<PageMeta>,
+        updated: String,
+        #[serde(skip_serializing_if = "std::ops::Not::not")]
+        private: bool,
+    },
+    Note {
+        title: String,
+        path: String,
+        updated: String,
+        #[serde(skip_serializing_if = "std::ops::Not::not")]
+        private: bool,
+    },
 }
 
-/// What a sidebar action points at: a folder, a canvas, or one page of a canvas.
+impl Node {
+    /// Folders first, then notes and canvases together, by name.
+    pub fn sort_key(&self) -> (u8, String) {
+        match self {
+            Node::Folder { name, .. } => (0, name.to_lowercase()),
+            Node::Canvas { title, .. } | Node::Note { title, .. } => (1, title.to_lowercase()),
+        }
+    }
+    pub fn set_private(&mut self, p: bool) {
+        match self {
+            Node::Folder { private, .. } | Node::Canvas { private, .. } | Node::Note { private, .. } => *private = p,
+        }
+    }
+}
+
+/// What a sidebar action points at: a folder, a canvas, one page of a canvas, or a note.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Target {
     Folder(String),
     Canvas(String),
     Page(String, String),
+    Note(String),
+}
+
+impl Target {
+    /// The folder, canvas or note path (for a page, its canvas).
+    pub fn path(&self) -> &str {
+        match self {
+            Target::Folder(p) | Target::Canvas(p) | Target::Page(p, _) | Target::Note(p) => p,
+        }
+    }
 }
 
 #[derive(Debug)]
@@ -60,7 +110,10 @@ pub struct Conflict {
 }
 impl std::fmt::Display for Conflict {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "the page changed on disk (now {})", &self.hash[..12.min(self.hash.len())])
+        if self.hash.is_empty() {
+            return write!(f, "it is no longer on disk");
+        }
+        write!(f, "it changed on disk (now {})", &self.hash[..12.min(self.hash.len())])
     }
 }
 impl std::error::Error for Conflict {}
@@ -72,6 +125,9 @@ pub type Known = Arc<Mutex<HashMap<PathBuf, String>>>;
 pub struct Store {
     pub root: PathBuf,
     pub known: Option<Known>,
+    /// The other root (open or private). Top-level names are unique across the two, because the
+    /// app shows both as one list.
+    pub peer: Option<PathBuf>,
 }
 
 pub struct RootLock(fs::File);
@@ -118,6 +174,9 @@ pub fn clean_name(s: &str) -> Result<String> {
     if n.is_empty() {
         bail!("a name can't be empty");
     }
+    if n.len() > 200 {
+        bail!("that name is too long");
+    }
     Ok(n)
 }
 
@@ -143,15 +202,74 @@ pub fn check_rel(rel: &str) -> Result<String> {
     Ok(rel.to_string())
 }
 
-fn join_rel(a: &str, b: &str) -> String {
+/// A note's title is its file name without ".md".
+pub fn clean_note_title(s: &str) -> Result<String> {
+    let s: String = s.chars().map(|c| if c.is_control() { ' ' } else { c }).collect();
+    let n = clean_name(&s)?;
+    let n = n.strip_suffix(".md").map(|x| x.trim_end().to_string()).unwrap_or(n);
+    if n.is_empty() {
+        bail!("a title can't be empty");
+    }
+    Ok(n)
+}
+
+/// Percent-encodes one path segment for a URL or a Markdown link.
+pub fn enc(s: &str) -> String {
+    let mut o = String::new();
+    for b in s.bytes() {
+        if b.is_ascii_alphanumeric() || b"-_.~".contains(&b) {
+            o.push(b as char);
+        } else {
+            o.push_str(&format!("%{b:02X}"));
+        }
+    }
+    o
+}
+
+/// Is this path in a private root (a directory above it, or itself, carries the mark)?
+pub fn in_private(p: &Path) -> bool {
+    let abs = std::path::absolute(p).unwrap_or_else(|_| p.to_path_buf());
+    // The real place of the nearest part that exists, so a symlink doesn't hide it.
+    let mut real = abs.clone();
+    while !real.exists() && real.pop() {}
+    let real = fs::canonicalize(&real).unwrap_or(real);
+    abs.ancestors().chain(real.ancestors()).any(|a| a.join(PRIVATE_MARK).is_file())
+}
+
+pub(crate) fn note_title(rel: &str) -> String {
+    base_name(rel).strip_suffix(".md").map(String::from).unwrap_or_else(|| base_name(rel))
+}
+
+/// "Folder/Title.md" → "Folder/Title.assets".
+pub fn assets_of(rel: &str) -> String {
+    format!("{}{ASSETS_SUFFIX}", rel.strip_suffix(".md").unwrap_or(rel))
+}
+
+/// The note's links to its own pictures, after its file (and so its .assets folder) got a new name.
+fn relink(text: &str, from: &str, to: &str) -> String {
+    let old = base_name(&assets_of(from));
+    let new = enc(&base_name(&assets_of(to)));
+    if enc(&old) == new {
+        return text.to_string();
+    }
+    let mut out = text.to_string();
+    for o in [enc(&old), old] {
+        for open in ["(", "(<", "(./", "\"", "\"./"] {
+            out = out.replace(&format!("{open}{o}/"), &format!("{open}{new}/"));
+        }
+    }
+    out
+}
+
+pub(crate) fn join_rel(a: &str, b: &str) -> String {
     if a.is_empty() { b.to_string() } else { format!("{a}/{b}") }
 }
 
-fn parent_rel(rel: &str) -> String {
+pub(crate) fn parent_rel(rel: &str) -> String {
     rel.rsplit_once('/').map(|(p, _)| p.to_string()).unwrap_or_default()
 }
 
-fn base_name(rel: &str) -> String {
+pub(crate) fn base_name(rel: &str) -> String {
     rel.rsplit_once('/').map(|(_, b)| b.to_string()).unwrap_or_else(|| rel.to_string())
 }
 
@@ -173,7 +291,7 @@ pub fn empty_doc() -> Value {
 
 impl Store {
     pub fn new(root: impl Into<PathBuf>) -> Self {
-        Store { root: root.into(), known: None }
+        Store { root: root.into(), known: None, peer: None }
     }
 
     /// $VCANVAS_ROOT, or ~/varys-canvases.
@@ -189,6 +307,46 @@ impl Store {
     pub fn with_known(mut self, known: Known) -> Self {
         self.known = Some(known);
         self
+    }
+
+    pub fn with_peer(mut self, peer: Option<PathBuf>) -> Self {
+        self.peer = peer;
+        self
+    }
+
+    /// Is there something at `rel` already? A top-level name in the other root counts too.
+    pub fn taken(&self, rel: &str) -> bool {
+        self.abs(rel).exists() || self.peer_has(rel)
+    }
+
+    /// Does the other root hold the top-level name `rel` starts with (any case)?
+    pub fn peer_has(&self, rel: &str) -> bool {
+        let Some(peer) = &self.peer else { return false };
+        if rel.contains('/') || rel.is_empty() {
+            return false;
+        }
+        let l = rel.to_lowercase();
+        fs::read_dir(peer).into_iter().flatten().flatten().any(|e| e.file_name().to_string_lossy().to_lowercase() == l)
+    }
+
+    /// Names in a directory that belong to the boards and notes: nothing hidden, no symlinks, no
+    /// private root. Sorted.
+    fn names_in(&self, rel: &str) -> Vec<(String, bool)> {
+        let mut v: Vec<(String, bool)> = fs::read_dir(self.abs(rel))
+            .into_iter()
+            .flatten()
+            .flatten()
+            .filter_map(|e| {
+                let name = e.file_name().to_string_lossy().to_string();
+                let t = e.file_type().ok()?;
+                if name.starts_with('.') || t.is_symlink() || (t.is_dir() && e.path().join(PRIVATE_MARK).is_file()) {
+                    return None;
+                }
+                Some((name, t.is_dir()))
+            })
+            .collect();
+        v.sort_by_key(|(n, _)| (n.to_lowercase(), n.clone()));
+        v
     }
 
     pub fn abs(&self, rel: &str) -> PathBuf {
@@ -255,35 +413,187 @@ impl Store {
     }
 
     fn tree_at(&self, rel: &str) -> Result<Vec<Node>> {
-        let mut folders = vec![];
-        let mut canvases = vec![];
-        let mut entries: Vec<_> = fs::read_dir(self.abs(rel))?.filter_map(|e| e.ok()).collect();
-        entries.sort_by_key(|e| e.file_name().to_string_lossy().to_lowercase());
-        for e in entries {
-            let name = e.file_name().to_string_lossy().to_string();
-            if name.starts_with('.') || !e.file_type().map(|t| t.is_dir()).unwrap_or(false) {
-                continue;
-            }
+        let mut out = vec![];
+        for (name, is_dir) in self.names_in(rel) {
             let path = join_rel(rel, &name);
-            if self.is_canvas(&path) {
-                match self.read_meta(&path) {
-                    Ok(m) => {
-                        let updated = m.pages.iter().map(|p| p.updated.clone()).max().unwrap_or_default();
-                        canvases.push(Node::Canvas { title: m.title, path, pages: m.pages, updated });
-                    }
-                    Err(_) => continue,
+            if !is_dir {
+                if let Some(title) = name.strip_suffix(".md") {
+                    let updated = self.mtime(&path);
+                    out.push(Node::Note { title: title.to_string(), path, updated, private: false });
                 }
-            } else {
+            } else if self.is_canvas(&path) {
+                let Ok(m) = self.read_meta(&path) else { continue };
+                let updated = m.pages.iter().map(|p| p.updated.clone()).max().unwrap_or_default();
+                out.push(Node::Canvas { title: m.title, path, pages: m.pages, updated, private: false });
+            } else if !name.ends_with(ASSETS_SUFFIX) {
                 let children = self.tree_at(&path)?;
-                folders.push(Node::Folder { name, path, children });
+                out.push(Node::Folder { name, path, children, private: false });
             }
         }
-        canvases.sort_by_key(|n| match n {
-            Node::Canvas { title, .. } => title.to_lowercase(),
-            _ => String::new(),
-        });
-        folders.extend(canvases);
-        Ok(folders)
+        out.sort_by_key(|n| n.sort_key());
+        Ok(out)
+    }
+
+    /// When the note's file last changed.
+    pub fn note_updated(&self, rel: &str) -> String {
+        self.mtime(rel)
+    }
+
+    fn mtime(&self, rel: &str) -> String {
+        fs::metadata(self.abs(rel))
+            .and_then(|m| m.modified())
+            .map(|t| humantime::format_rfc3339_seconds(t).to_string())
+            .unwrap_or_default()
+    }
+
+    // ---------- notes ----------
+
+    pub fn is_note(&self, rel: &str) -> bool {
+        check_rel(rel).is_ok_and(|r| r.ends_with(".md") && self.abs(&r).is_file() && !self.is_canvas(&parent_rel(&r)))
+    }
+
+    fn check_note(&self, rel: &str) -> Result<String> {
+        let rel = check_rel(rel)?;
+        if !self.is_note(&rel) {
+            bail!("no note at {rel}");
+        }
+        Ok(rel)
+    }
+
+    /// The note's text and the hash of its file. Reading never changes the file.
+    pub fn read_note(&self, rel: &str) -> Result<(String, String)> {
+        let rel = self.check_note(rel)?;
+        let bytes = fs::read(self.abs(&rel))?;
+        let h = hash_bytes(&bytes);
+        let text = String::from_utf8(bytes).map_err(|_| anyhow!("{rel} isn't UTF-8 text, so it can't be edited here"))?;
+        Ok((text, h))
+    }
+
+    /// Replaces a note's text. Refuses (Conflict) when the file is no longer the version the writer
+    /// started from; a file that is gone has the hash "".
+    pub fn write_note(&self, rel: &str, text: &str, base: &str) -> Result<String> {
+        let rel = check_rel(rel)?;
+        if !rel.ends_with(".md") {
+            bail!("no note at {rel}");
+        }
+        let _l = self.lock()?;
+        let cur = fs::read(self.abs(&rel)).map(|b| hash_bytes(&b)).unwrap_or_default();
+        if cur != base {
+            return Err(Conflict { hash: cur }.into());
+        }
+        if !self.is_folder(&parent_rel(&rel)) {
+            bail!("the note's folder is gone");
+        }
+        self.atomic_write(&self.abs(&rel), text.as_bytes())
+    }
+
+    pub fn is_folder(&self, rel: &str) -> bool {
+        rel.is_empty() || (self.abs(rel).is_dir() && !self.is_canvas(rel) && !rel.ends_with(ASSETS_SUFFIX))
+    }
+
+    pub fn create_note(&self, folder: &str, title: &str, text: &str) -> Result<String> {
+        let folder = check_rel(folder)?;
+        let title = clean_note_title(title)?;
+        let _l = self.lock()?;
+        if !self.is_folder(&folder) {
+            bail!("no folder at {folder}");
+        }
+        let rel = self.unique_note(&folder, &title);
+        self.atomic_write(&self.abs(&rel), text.as_bytes())?;
+        Ok(rel)
+    }
+
+    pub(crate) fn unique_note(&self, folder: &str, title: &str) -> String {
+        let mut n = 1;
+        loop {
+            let name = if n == 1 { format!("{title}.md") } else { format!("{title} {n}.md") };
+            let rel = join_rel(folder, &name);
+            if !self.taken(&rel) && !self.taken(&assets_of(&rel)) {
+                return rel;
+            }
+            n += 1;
+        }
+    }
+
+    /// Moves (or, with `keep`, copies) a note and its pictures, here or into another root, and
+    /// mends its links to them. The caller holds the locks.
+    pub(crate) fn relocate_note(&self, rel: &str, to: &Store, dest: &str, keep: bool) -> Result<()> {
+        let bytes = fs::read(self.abs(rel))?;
+        let text = std::str::from_utf8(&bytes).ok().map(|t| relink(t, rel, dest));
+        let (a, b) = (self.abs(&assets_of(rel)), to.abs(&assets_of(dest)));
+        if a.is_dir() {
+            if keep { copy_dir(&a, &b)? } else { move_path(&a, &b)? }
+        }
+        match text {
+            Some(t) if t.as_bytes() != bytes => {
+                to.atomic_write(&to.abs(dest), t.as_bytes())?;
+                if !keep {
+                    fs::remove_file(self.abs(rel))?;
+                }
+            }
+            _ if keep => {
+                to.atomic_write(&to.abs(dest), &bytes)?;
+            }
+            _ => {
+                // What the app saved stays known as the app's under its new name.
+                if let Some(k) = &self.known {
+                    let mut k = k.lock().unwrap();
+                    if let Some(h) = k.remove(&self.abs(rel)) {
+                        k.insert(to.abs(dest), h);
+                    }
+                }
+                move_path(&self.abs(rel), &to.abs(dest))?
+            }
+        }
+        Ok(())
+    }
+
+    /// The note's files, for git: the note, and its pictures if it has any.
+    pub(crate) fn note_files(&self, rel: &str) -> Vec<String> {
+        let mut v = vec![rel.to_string()];
+        if self.abs(&assets_of(rel)).is_dir() {
+            v.push(assets_of(rel));
+        }
+        v
+    }
+
+    /// Saves a picture beside the note; returns the link to write in it.
+    pub fn add_asset(&self, note: &str, name: &str, bytes: &[u8]) -> Result<String> {
+        let note = self.check_note(note)?;
+        let Some((ext, _)) = image_kind(bytes) else { bail!("that isn't a PNG, JPEG, GIF, WebP or AVIF picture") };
+        let stem = name.rsplit_once('.').map(|(s, _)| s).unwrap_or(name);
+        let file = format!("{}-{}.{ext}", slugify(stem, "picture"), &hash_bytes(bytes)[..8]);
+        let _l = self.lock()?;
+        let dir = assets_of(&note);
+        self.atomic_write(&self.abs(&dir).join(&file), bytes)?;
+        Ok(format!("{}/{file}", enc(&base_name(&dir))))
+    }
+
+    /// A picture a note links to: a path relative to the note's folder, inside this root only.
+    pub fn read_asset(&self, note: &str, src: &str) -> Result<(Vec<u8>, &'static str)> {
+        let mut segs: Vec<String> = parent_rel(&check_rel(note)?).split('/').filter(|s| !s.is_empty()).map(String::from).collect();
+        for seg in src.split('/') {
+            match seg {
+                "" | "." => {}
+                ".." => {
+                    segs.pop().ok_or_else(|| anyhow!("no picture there"))?;
+                }
+                s => segs.push(s.to_string()),
+            }
+        }
+        let p = self.abs(&check_rel(&segs.join("/"))?);
+        let real = fs::canonicalize(&p).map_err(|_| anyhow!("no picture there"))?;
+        if !real.starts_with(fs::canonicalize(&self.root)?) || !real.is_file() {
+            bail!("no picture there");
+        }
+        let bytes = fs::read(real)?;
+        if let Some((_, mime)) = image_kind(&bytes) {
+            return Ok((bytes, mime));
+        }
+        if p.extension().is_some_and(|e| e.eq_ignore_ascii_case("svg")) {
+            return Ok((bytes, "image/svg+xml"));
+        }
+        bail!("no picture there")
     }
 
     pub fn page_meta(&self, canvas: &str, page: &str) -> Result<PageMeta> {
@@ -294,6 +604,15 @@ impl Store {
     pub fn page_path(&self, canvas: &str, page: &str) -> Result<PathBuf> {
         let pm = self.page_meta(canvas, page)?;
         Ok(self.abs(canvas).join(pm.file))
+    }
+
+    /// Who last changed the page and the hash of its file, read together: what a writer names as
+    /// the version it started from.
+    pub fn page_version(&self, canvas: &str, page: &str) -> Result<(PageMeta, String)> {
+        let _l = self.lock()?;
+        let pm = self.page_meta(canvas, page)?;
+        let h = hash_bytes(&fs::read(self.abs(canvas).join(&pm.file))?);
+        Ok((pm, h))
     }
 
     /// The page's document and the hash of its file.
@@ -308,7 +627,7 @@ impl Store {
 
     pub fn create_folder(&self, parent: &str, name: &str) -> Result<String> {
         let parent = check_rel(parent)?;
-        let name = clean_name(name)?;
+        let name = clean_folder(name)?;
         let _l = self.lock()?;
         if !parent.is_empty() && (self.is_canvas(&parent) || !self.abs(&parent).is_dir()) {
             bail!("no folder at {parent}");
@@ -327,18 +646,21 @@ impl Store {
             if self.is_canvas(&next) {
                 bail!("{next} is a canvas, not a folder");
             }
+            if self.peer_has(&next) || self.abs(&next).join(PRIVATE_MARK).is_file() {
+                bail!("vcanvas can't use the folder name \"{seg}\"");
+            }
             fs::create_dir_all(self.abs(&next))?;
             cur = next;
         }
         Ok(cur)
     }
 
-    fn unique_dir(&self, parent: &str, base: &str, sep: &str) -> Result<String> {
+    pub(crate) fn unique_dir(&self, parent: &str, base: &str, sep: &str) -> Result<String> {
         let mut n = 1;
         loop {
             let name = if n == 1 { base.to_string() } else { format!("{base}{sep}{n}") };
             let rel = join_rel(parent, &name);
-            if !self.abs(&rel).exists() {
+            if !self.taken(&rel) {
                 return Ok(rel);
             }
             n += 1;
@@ -426,12 +748,12 @@ impl Store {
                 if rel.is_empty() || self.is_canvas(&rel) || !self.abs(&rel).is_dir() {
                     bail!("no folder at {rel}");
                 }
-                let name = clean_name(title)?;
+                let name = clean_folder(title)?;
                 let dest = join_rel(&parent_rel(&rel), &name);
                 if dest == rel {
                     return Ok(t.clone());
                 }
-                if self.abs(&dest).exists() {
+                if self.taken(&dest) {
                     bail!("there is already a \"{name}\" there");
                 }
                 fs::rename(self.abs(&rel), self.abs(&dest))?;
@@ -450,10 +772,23 @@ impl Store {
                 self.write_meta(rel, &m)?;
                 Ok(t.clone())
             }
+            Target::Note(rel) => {
+                let rel = self.check_note(rel)?;
+                let name = clean_note_title(title)?;
+                let dest = join_rel(&parent_rel(&rel), &format!("{name}.md"));
+                if dest == rel {
+                    return Ok(t.clone());
+                }
+                if self.taken(&dest) || self.taken(&assets_of(&dest)) {
+                    bail!("there is already a \"{name}\" there");
+                }
+                self.relocate_note(&rel, self, &dest, false)?;
+                Ok(Target::Note(dest))
+            }
         }
     }
 
-    /// Folders and canvases move into a folder (`dest`, "" for the top); a page moves into
+    /// Folders, canvases and notes move into a folder (`dest`, "" for the top); a page moves into
     /// another canvas (`dest` is that canvas).
     pub fn move_to(&self, t: &Target, dest: &str) -> Result<Target> {
         let dest = check_rel(dest)?;
@@ -501,6 +836,18 @@ impl Store {
                 self.write_meta(rel, &from)?;
                 Ok(Target::Page(dest, np.id))
             }
+            Target::Note(rel) => {
+                let rel = self.check_note(rel)?;
+                if !self.is_folder(&dest) {
+                    bail!("no folder at {dest}");
+                }
+                if parent_rel(&rel) == dest {
+                    return Ok(t.clone());
+                }
+                let to = self.unique_note(&dest, &note_title(&rel));
+                self.relocate_note(&rel, self, &to, false)?;
+                Ok(Target::Note(to))
+            }
         }
     }
 
@@ -541,6 +888,12 @@ impl Store {
                 self.write_meta(rel, &m)?;
                 Ok(Target::Page(rel.clone(), np.id))
             }
+            Target::Note(rel) => {
+                let rel = self.check_note(rel)?;
+                let to = self.unique_note(&parent_rel(&rel), &format!("{} copy", note_title(&rel)));
+                self.relocate_note(&rel, self, &to, true)?;
+                Ok(Target::Note(to))
+            }
         }
     }
 
@@ -562,6 +915,10 @@ impl Store {
                 let pm = m.pages.iter().find(|p| &p.id == id).ok_or_else(|| anyhow!("no page {id}"))?;
                 (vec![format!("{rel}/{}", pm.file), format!("{rel}/{CANVAS_FILE}")], format!("{} › {}", m.title, pm.title))
             }
+            Target::Note(rel) => {
+                let rel = self.check_note(rel)?;
+                (self.note_files(&rel), rel)
+            }
         };
         crate::git::commit_paths(&self.root, &paths, &format!("Keep {label} before deleting it"))?;
         match t {
@@ -582,6 +939,17 @@ impl Store {
                 }
                 self.write_meta(rel, &m)?;
             }
+            Target::Note(_) => {
+                for p in &paths {
+                    crate::git::rm(&self.root, p)?;
+                    let f = self.abs(p);
+                    if f.is_dir() {
+                        fs::remove_dir_all(f)?;
+                    } else if f.exists() {
+                        fs::remove_file(f)?;
+                    }
+                }
+            }
         }
         crate::git::commit_paths(&self.root, &paths, &format!("Deleted {label}"))?;
         Ok(())
@@ -599,49 +967,21 @@ impl Store {
         let mut cur = String::new();
         for (i, seg) in segs.iter().enumerate() {
             let last = i == segs.len() - 1;
-            let dir = self.abs(&cur);
-            if !dir.is_dir() {
-                return Ok(None);
-            }
+            let names: Vec<String> = self.names_in(&cur).into_iter().filter(|(_, d)| *d).map(|(n, _)| n).collect();
             let mut found = None;
-            let mut entries: Vec<_> = fs::read_dir(&dir)?.filter_map(|e| e.ok()).collect();
-            entries.sort_by_key(|e| e.file_name());
-            for e in &entries {
-                let name = e.file_name().to_string_lossy().to_string();
-                if name.starts_with('.') || !e.path().is_dir() {
-                    continue;
-                }
-                let rel = join_rel(&cur, &name);
-                if last && self.is_canvas(&rel) {
-                    let title = self.read_meta(&rel).map(|m| m.title).unwrap_or_default();
-                    if title == *seg || name == *seg {
-                        found = Some(rel);
-                        break;
-                    }
-                } else if !last && !self.is_canvas(&rel) && name == *seg {
-                    found = Some(rel);
-                    break;
-                }
-            }
-            if found.is_none() {
-                // Second try, ignoring case.
-                let lseg = seg.to_lowercase();
-                for e in &entries {
-                    let name = e.file_name().to_string_lossy().to_string();
-                    if name.starts_with('.') || !e.path().is_dir() {
-                        continue;
-                    }
-                    let rel = join_rel(&cur, &name);
-                    let ok = if last && self.is_canvas(&rel) {
-                        let title = self.read_meta(&rel).map(|m| m.title).unwrap_or_default();
-                        title.to_lowercase() == lseg || name.to_lowercase() == lseg
-                    } else {
-                        !last && !self.is_canvas(&rel) && name.to_lowercase() == lseg
+            // Exact names first, then ignoring case.
+            for exact in [true, false] {
+                let same = |x: &str| if exact { x == *seg } else { x.to_lowercase() == seg.to_lowercase() };
+                found = names.iter().map(|n| (n, join_rel(&cur, n))).find_map(|(n, rel)| {
+                    let ok = match (last, self.is_canvas(&rel)) {
+                        (true, true) => same(n) || same(&self.read_meta(&rel).map(|m| m.title).unwrap_or_default()),
+                        (false, false) => same(n),
+                        _ => false,
                     };
-                    if ok {
-                        found = Some(rel);
-                        break;
-                    }
+                    ok.then_some(rel)
+                });
+                if found.is_some() {
+                    break;
                 }
             }
             match found {
@@ -656,21 +996,12 @@ impl Store {
     pub fn resolve_folder(&self, spec: &str) -> Result<Option<String>> {
         let mut cur = String::new();
         for seg in spec.trim_matches('/').split('/').filter(|s| !s.is_empty()) {
-            let direct = join_rel(&cur, seg);
-            if self.abs(&direct).is_dir() && !self.is_canvas(&direct) {
-                cur = direct;
-                continue;
-            }
             let l = seg.to_lowercase();
-            let hit = fs::read_dir(self.abs(&cur))
-                .ok()
-                .into_iter()
-                .flatten()
-                .filter_map(|e| e.ok())
-                .map(|e| e.file_name().to_string_lossy().to_string())
-                .find(|n| !n.starts_with('.') && n.to_lowercase() == l && !self.is_canvas(&join_rel(&cur, n)));
+            let names: Vec<String> =
+                self.names_in(&cur).into_iter().filter(|(n, d)| *d && self.is_folder(&join_rel(&cur, n))).map(|(n, _)| n).collect();
+            let hit = names.iter().find(|n| n.as_str() == seg).or_else(|| names.iter().find(|n| n.to_lowercase() == l));
             match hit {
-                Some(n) => cur = join_rel(&cur, &n),
+                Some(n) => cur = join_rel(&cur, n),
                 None => return Ok(None),
             }
         }
@@ -696,7 +1027,22 @@ impl Store {
         Ok((canvas, p.id.clone()))
     }
 
-    /// "Folder/Canvas/Page" or "Folder/Canvas" or "Folder".
+    /// "Folder/Title" (with or without ".md"), any case.
+    pub fn resolve_note(&self, spec: &str) -> Result<Option<String>> {
+        let spec = spec.trim_matches('/');
+        let (fspec, title) = spec.rsplit_once('/').unwrap_or(("", spec));
+        let Some(folder) = self.resolve_folder(fspec)? else { return Ok(None) };
+        let want = title.strip_suffix(".md").unwrap_or(title);
+        let names: Vec<String> = self.names_in(&folder).into_iter().filter(|(_, d)| !d).map(|(n, _)| n).collect();
+        let stem = |n: &String| n.strip_suffix(".md").map(String::from);
+        let hit = names
+            .iter()
+            .find(|n| stem(n).as_deref() == Some(want))
+            .or_else(|| names.iter().find(|n| stem(n).is_some_and(|s| s.to_lowercase() == want.to_lowercase())));
+        Ok(hit.map(|n| join_rel(&folder, n)))
+    }
+
+    /// "Folder/Canvas/Page", "Folder/Canvas", "Folder/Note" or "Folder".
     pub fn resolve_any(&self, spec: &str) -> Result<Target> {
         if spec.trim_matches('/').is_empty() {
             return Ok(Target::Folder(String::new()));
@@ -706,6 +1052,9 @@ impl Store {
         }
         if let Some(f) = self.resolve_folder(spec)? {
             return Ok(Target::Folder(f));
+        }
+        if let Some(n) = self.resolve_note(spec)? {
+            return Ok(Target::Note(n));
         }
         let (c, p) = self.resolve_page(spec)?;
         Ok(Target::Page(c, p))
@@ -721,6 +1070,48 @@ impl Store {
 
 pub fn home() -> PathBuf {
     std::env::var("HOME").map(PathBuf::from).unwrap_or_else(|_| PathBuf::from("/tmp"))
+}
+
+/// A folder's name: ".assets" at the end is kept for notes' pictures.
+pub fn clean_folder(s: &str) -> Result<String> {
+    let n = clean_name(s)?;
+    if n.ends_with(ASSETS_SUFFIX) || n.ends_with(".md") {
+        bail!("a folder name can't end in \"{ASSETS_SUFFIX}\" or \".md\"");
+    }
+    Ok(n)
+}
+
+/// A picture's extension and type, from its first bytes.
+fn image_kind(b: &[u8]) -> Option<(&'static str, &'static str)> {
+    Some(match b {
+        [0x89, b'P', b'N', b'G', ..] => ("png", "image/png"),
+        [0xFF, 0xD8, 0xFF, ..] => ("jpg", "image/jpeg"),
+        [b'G', b'I', b'F', b'8', ..] => ("gif", "image/gif"),
+        _ if b.len() > 12 && &b[..4] == b"RIFF" && &b[8..12] == b"WEBP" => ("webp", "image/webp"),
+        _ if b.len() > 12 && &b[4..8] == b"ftyp" && (&b[8..12] == b"avif" || &b[8..12] == b"avis") => ("avif", "image/avif"),
+        _ => return None,
+    })
+}
+
+/// Renames, or copies and deletes when the two places are on different disks.
+pub(crate) fn move_path(from: &Path, to: &Path) -> Result<()> {
+    if let Some(d) = to.parent() {
+        fs::create_dir_all(d)?;
+    }
+    match fs::rename(from, to) {
+        Ok(()) => Ok(()),
+        Err(e) if e.kind() == std::io::ErrorKind::CrossesDevices => {
+            if from.is_dir() {
+                copy_dir(from, to)?;
+                fs::remove_dir_all(from)?;
+            } else {
+                fs::copy(from, to)?;
+                fs::remove_file(from)?;
+            }
+            Ok(())
+        }
+        Err(e) => Err(e.into()),
+    }
 }
 
 fn copy_dir(from: &Path, to: &Path) -> Result<()> {
@@ -743,14 +1134,26 @@ fn copy_dir(from: &Path, to: &Path) -> Result<()> {
 
 // ---------- Recent ----------
 
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+/// A page (`canvas` and `page`) or a note (`note`) opened lately.
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
 pub struct RecentEntry {
+    #[serde(default)]
     pub canvas: String,
+    #[serde(default)]
     pub page: String,
     pub at: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub note: Option<String>,
 }
 
-/// The recently opened pages, kept in ~/.local/state/varys-canvas/recent.json ($VCANVAS_STATE).
+impl RecentEntry {
+    fn path(&self) -> &str {
+        self.note.as_deref().unwrap_or(&self.canvas)
+    }
+}
+
+/// The recently opened pages and notes, kept in ~/.local/state/varys-canvas/recent.json
+/// ($VCANVAS_STATE). Those of private folders are kept in the private root instead.
 pub struct Recent {
     pub file: PathBuf,
 }
@@ -770,21 +1173,48 @@ impl Recent {
     pub fn list(&self) -> Vec<RecentEntry> {
         fs::read(&self.file).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default()
     }
-    pub fn touch(&self, canvas: &str, page: &str) -> Result<()> {
-        let now = SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).unwrap().as_millis() as u64;
-        let mut l: Vec<RecentEntry> = self.list().into_iter().filter(|e| e.canvas != canvas).collect();
-        l.insert(0, RecentEntry { canvas: canvas.into(), page: page.into(), at: now });
-        l.truncate(12);
+    fn write(&self, l: &[RecentEntry]) -> Result<()> {
         if let Some(d) = self.file.parent() {
             fs::create_dir_all(d)?;
         }
         let tmp = self.file.with_extension("json.vctmp");
-        fs::write(&tmp, serde_json::to_vec_pretty(&l)?)?;
+        fs::write(&tmp, serde_json::to_vec_pretty(l)?)?;
         fs::rename(tmp, &self.file)?;
         Ok(())
     }
-    /// Entries whose canvas still exists.
-    pub fn existing(&self, store: &Store) -> Vec<RecentEntry> {
-        self.list().into_iter().filter(|e| check_rel(&e.canvas).is_ok() && store.is_canvas(&e.canvas)).collect()
+    fn push(&self, e: RecentEntry) -> Result<()> {
+        let mut l: Vec<RecentEntry> = self.list().into_iter().filter(|x| x.path() != e.path()).collect();
+        l.insert(0, e);
+        l.truncate(12);
+        self.write(&l)
     }
+    pub fn touch(&self, canvas: &str, page: &str) -> Result<()> {
+        self.push(RecentEntry { canvas: canvas.into(), page: page.into(), at: now_ms(), note: None })
+    }
+    pub fn touch_note(&self, note: &str) -> Result<()> {
+        self.push(RecentEntry { at: now_ms(), note: Some(note.into()), ..Default::default() })
+    }
+    /// Forgets everything in a folder.
+    pub fn forget(&self, folder: &str) -> Result<()> {
+        let l = self.list();
+        let kept: Vec<RecentEntry> = l.iter().filter(|e| !e.path().starts_with(&format!("{folder}/"))).cloned().collect();
+        if kept.len() != l.len() {
+            self.write(&kept)?;
+        }
+        Ok(())
+    }
+    /// Entries whose canvas or note still exists.
+    pub fn existing(&self, store: &Store) -> Vec<RecentEntry> {
+        self.list()
+            .into_iter()
+            .filter(|e| match &e.note {
+                Some(n) => store.is_note(n),
+                None => check_rel(&e.canvas).is_ok() && store.is_canvas(&e.canvas),
+            })
+            .collect()
+    }
+}
+
+fn now_ms() -> u64 {
+    SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).map(|d| d.as_millis() as u64).unwrap_or(0)
 }
