@@ -277,4 +277,13 @@ If you run both, Varys's sidebar has a **Canvases** link that opens this app on 
 
 ## License
 
-[MIT](LICENSE) © 2026 Shoaib Ud Din
+Varys Canvas is source available, free for noncommercial use, under the
+[PolyForm Noncommercial License 1.0.0](LICENSE). You may not use it commercially.
+© 2026 Shoaib Ud Din
+
+The Varys Canvas name and logo are not part of that. If you publish a changed version, or publish this
+one again, use another name and logo, keep the notices, say it is based on Varys Canvas with a link here,
+and don't present it as your own original work. [NOTICE.md](NOTICE.md) has the details.
+
+The bundled parts keep [their own licences](THIRD_PARTY.md). Versions published before 24 December 2026
+stay under MIT for anyone who has them.

@@ -41,6 +41,7 @@ recent.json
 *.db
 *.sqlite*
 !/README.md
+!/NOTICE.md
 !/THIRD_PARTY.md
 !/scripts/public-files.txt
 !/web/notices/*.txt

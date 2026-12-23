@@ -43,7 +43,7 @@ const cargo = meta.packages.filter((p) => seen.has(p.id))
 
 // ---- the words of the licences: one copy of each, with everyone's copyright lines beside it ----
 const flat = (s) => s.toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim()
-const MIT = readFileSync(join(top, 'LICENSE'), 'utf8').replace(/^[\s\S]*?(?=Permission is hereby)/, '').trim()
+const MIT = readFileSync(join(here, 'MIT.txt'), 'utf8').trim()
 const texts = new Map()
 const note = (p) => {
   const text = p.text || (/MIT/.test(p.license) ? `Copyright (c) ${p.author || (p.name.startsWith('@radix-ui/') ? 'WorkOS' : `the ${p.name} authors`)}\n\n${MIT}` : null)
@@ -65,8 +65,9 @@ const fence = (s) => '```text\n' + s.replace(/```/g, "'''") + '\n```'
 
 const out = `# Third-party notices
 
-Varys Canvas is under the [MIT licence](LICENSE). It is built with the work of others, listed here
-with their licences. \`make notices\` writes this file from what is installed; don't edit it by hand.
+Varys Canvas is under the [PolyForm Noncommercial License 1.0.0](LICENSE). That licence covers only
+Varys Canvas's own code. It is built with the work of others, listed here, and each part stays under
+its own licence. \`make notices\` writes this file from what is installed; don't edit it by hand.
 
 ## Fonts
 

@@ -6,8 +6,10 @@
 # about the project
 README.md
 LICENSE
+NOTICE.md
 THIRD_PARTY.md
 web/notices/Apache-2.0.txt
+web/notices/MIT.txt
 web/notices/OFL-1.1.txt
 web/notices/excalidraw-0.17.6.json
 scripts/public-files.txt

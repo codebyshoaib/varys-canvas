@@ -1,6 +1,7 @@
 {
   "name": "varys-canvas-web",
   "private": true,
+  "license": "PolyForm-Noncommercial-1.0.0",
   "type": "module",
   "scripts": {
     "build": "vite build && node scripts/copy-assets.mjs",

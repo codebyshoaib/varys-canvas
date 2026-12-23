@@ -1,7 +1,8 @@
 # Third-party notices
 
-Varys Canvas is under the [MIT licence](LICENSE). It is built with the work of others, listed here
-with their licences. `make notices` writes this file from what is installed; don't edit it by hand.
+Varys Canvas is under the [PolyForm Noncommercial License 1.0.0](LICENSE). That licence covers only
+Varys Canvas's own code. It is built with the work of others, listed here, and each part stays under
+its own licence. `make notices` writes this file from what is installed; don't edit it by hand.
 
 ## Fonts
 
