@@ -2,7 +2,7 @@
 BIN := $(HOME)/.local/bin/vcanvas
 UNIT := $(HOME)/.config/systemd/user/varys-canvas.service
 
-.PHONY: all web build test e2e install seed clean
+.PHONY: all web build test e2e notices install seed clean
 
 all: build
 
@@ -19,12 +19,16 @@ test: web
 e2e: build
 	cd web && VCANVAS_BIN=$(CURDIR)/target/release/vcanvas npm run e2e
 
+# After a dependency changes: writes THIRD_PARTY.md from what is installed.
+notices:
+	cd web && node notices/make.mjs
+
 install: build
 	install -D -m 0755 target/release/vcanvas $(BIN)
 	mkdir -p $(dir $(UNIT))
 	printf '%s\n' \
 	  '[Unit]' \
-	  'Description=Varys Canvas (Excalidraw boards on 127.0.0.1:8776)' \
+	  'Description=Varys Canvas (notes and boards on 127.0.0.1:8776)' \
 	  '' \
 	  '[Service]' \
 	  'ExecStart=$(BIN) serve --port 8776' \

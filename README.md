@@ -1,34 +1,65 @@
 # Varys Canvas
 
-Local Excalidraw whiteboards, organised into **folders → canvases → pages**, that people and AI
-agents can both draw on.
+Notes and whiteboards side by side in folders, on your own computer. Notes are plain Markdown files.
+Boards are [Excalidraw](https://excalidraw.com) drawings, and AI agents can draw on them too.
 
-One Rust binary, `vcanvas`, serves the app at **http://127.0.0.1:8776** and gives agents the same
-boards from the command line. Boards are plain `.excalidraw` files under `~/varys-canvases/`,
-with their own local git history. Nothing leaves the computer: Excalidraw and its fonts are built
-into the binary. There is no CDN, no remote and no telemetry.
+One Rust binary, `vcanvas`, serves the app at **http://127.0.0.1:8776** and gives agents the open
+folders from the command line. Notes are `.md` files and boards are `.excalidraw` files under
+`~/varys-canvases/`, with their own local git history. The app itself sends nothing off the
+computer: the editors and their fonts are built in, there is no CDN, remote or telemetry, and a
+content policy makes the browser refuse any request to another address. What an agent reads through
+`vcanvas` goes wherever that agent sends it; [private folders](#private-folders) are for that.
 
-It was built as the whiteboard for [Varys](#about-varys), an agent orchestrator, but it runs on
+It was built as the notebook and whiteboard for [Varys](#about-varys), an agent orchestrator, but it runs on
 its own.
 
-![A board in Varys Canvas: the sidebar of folders, canvases and pages, and a sample task-flow diagram](docs/screenshots/board.png)
+![A note in Varys Canvas: a checklist, a live picture of a board, and a table](docs/screenshots/note.png)
 
 ## What you get
 
-- **Folders, canvases and pages.** Group boards the way tldraw groups pages, with search,
-  recent pages, drag to move, and a ⋯ menu (Rename, Move to…, Duplicate, Delete) on every row.
+- **Notes.** Headings, checklists, tables, pictures, code and maths. Type `/` for the menu, or use
+  the bar above the keyboard on a phone. Opening a note never changes its file, and an edit rewrites
+  only the block you touched, so front matter, `[[links]]` and callouts stay as they were written.
+  ⋯ › *Edit as plain Markdown* shows the raw text.
+- **Boards in notes.** `![[Canvas/Page]]` draws the board in the note, and draws it again when the
+  board changes. *Open board* goes to it.
+- **Boards.** Canvases hold pages, the way tldraw groups them. *Sticky note* drops one on the board,
+  ready to type in.
+- **Folders** hold both, with recent items, drag to move, and a ⋯ menu (Rename, Move to…, Duplicate,
+  Delete) on every row.
+- **Search** over names, the text of notes and the text on boards. It reads the files each time;
+  there is no index to go stale.
+- **Private folders** that `vcanvas` commands leave out.
 - **Autosave and history.** A change is saved to disk about a second after you make it. Changes
-  are committed to a local git repository after a quiet minute. Deleted pages stay in git.
+  are committed to a local git repository after a quiet minute. Whatever you delete stays in git.
 - **Agents draw too.** `vcanvas page` adds a page from simple element skeletons (boxes, labels,
   arrows). An agent can't overwrite a page that a person edited unless it passes `--force`.
-- **Safe when both edit at once.** If an agent rewrites the page you have open while you have
-  unsaved edits, you choose: Keep mine, Take theirs, or Keep both.
+- **Safe when both edit at once.** A save based on an older version is refused. If a note or page
+  changes on disk while you have unsaved edits, you choose: Keep mine, Take theirs, or Keep both.
 - **Export** to PNG, SVG (fonts inlined, so no outside links) or `.excalidraw`.
 - **Works on a phone** over Tailscale serve. The sidebar becomes a drawer.
 
-| An agent changed the open page | On a phone |
+| A board | A note on a phone |
+| --- | --- |
+| ![A board: the sidebar of folders, canvases and pages, and a sample task-flow diagram](docs/screenshots/board.png) | ![The same note on a narrow screen, in the dark theme](docs/screenshots/note-phone.png) |
+
+| An agent changed the open page | The sidebar on a phone |
 | --- | --- |
 | ![The conflict prompt: Keep mine, Take theirs, or Keep both](docs/screenshots/conflict.png) | ![The sidebar as a drawer on a narrow screen](docs/screenshots/phone.png) |
+
+## Private folders
+
+Folders you make in the app start private. ⋯ › *Who can read this…* on a top-level folder changes
+it; the folders inside follow.
+
+- A private folder's files move to a second root, `~/varys-canvases-private`, with a git history of
+  its own. The app shows both roots as one list.
+- `vcanvas` commands leave private folders out of `ls`, `link`, `export` and error messages, and
+  refuse to write there. Commands for agents have no option to look inside.
+- **It is a rule, not a lock.** The files are not encrypted. A program that runs as you, an agent
+  with a shell included, could still open them or call the local server directly.
+- **It doesn't reach back.** Making a folder private stops the next read. What an agent already read
+  has already been sent to its AI provider, and the open history keeps the older versions.
 
 ## Install
 
@@ -55,7 +86,7 @@ yourself with `vcanvas serve --port 8776`.
 
 ```ini
 [Unit]
-Description=Varys Canvas (Excalidraw boards on 127.0.0.1:8776)
+Description=Varys Canvas (notes and boards on 127.0.0.1:8776)
 
 [Service]
 ExecStart=/home/you/.local/bin/vcanvas serve --port 8776
@@ -89,19 +120,20 @@ use Tailscale Funnel: that would put it on the public internet.
 ## The `vcanvas` CLI
 
 ```sh
-vcanvas ls                                   # every folder and canvas
+vcanvas ls                                   # every open folder, canvas and note (names only)
 vcanvas ls "Varys/Varys task flow"           # its pages, who edited each and when
 vcanvas new "Projects/Release plan"          # a canvas (folders are made as needed)
 vcanvas page "Projects/Release plan" "Week 1" --from skeleton.json   # add a page
 vcanvas write "Projects/Release plan/Week 1" --from skeleton.json    # replace a page
 vcanvas export "Projects/Release plan/Week 1" --png -o week1.png     # or --svg
-vcanvas link "Projects/Release plan/Week 1"  # the URL to open it
+vcanvas link "Projects/Release plan/Week 1"  # the URL to open it (notes too: "Home/Garden shed")
 vcanvas serve --port 8776                    # run the app
 vcanvas seed                                 # starting folders and the sample board
 ```
 
 Paths are `Folder/…/Canvas/Page`. Titles match without regard to case, and so do their file
-names. `vcanvas --help` and `vcanvas <command> --help` list every option.
+names. `vcanvas --help` and `vcanvas <command> --help` list every option. There is no command yet that reads
+or writes the text of a note.
 
 ## For agents
 
@@ -128,7 +160,8 @@ or `{"elements": [...]}`. A full `.excalidraw` file is also accepted.
 - Coordinates: x goes right, y goes down. Text uses the hand-drawn font unless `fontFamily` says
   otherwise.
 - Rule: **add a page; don't rewrite a page a person edited.** `write` refuses such a page unless
-  you pass `--force`. Use `--force` only when that person asked for the change.
+  you pass `--force`. Use `--force` only when that person asked for the change. If the page changes
+  while the drawing is being made, `write` stops with exit code 2 and leaves it alone.
 
 A line for an agent's instructions (for example `CLAUDE.md` or `AGENTS.md`):
 
@@ -145,45 +178,53 @@ A line for an agent's instructions (for example `CLAUDE.md` or `AGENTS.md`):
     release-plan/               a canvas: its directory name is fixed when it is made
       canvas.json               {"title", "pages": [{"id", "title", "file", "by", "updated"}]}
       week-1.excalidraw         one standard .excalidraw file per page
+  Home/
+    Garden shed.md              a note: its file name is its title
+    Garden shed.assets/         the pictures in it
+~/varys-canvases-private/       the private folders, laid out the same way, with their own .git
 ```
 
-- Renaming a canvas or page changes only its title. Renaming a folder renames its directory.
+- Renaming a canvas or page changes only its title. Renaming a folder or a
+  note renames it on disk, and a note's pictures go with it.
 - Writes are atomic (a temporary file, then a rename) and are made under a lock on the root.
 - Delete commits the page first and then removes it with `git rm`, so
   `git -C ~/varys-canvases log` can always bring it back.
 - Commit messages name the pages that changed and who changed them (a person or an agent).
-- The list of recent pages is in `~/.local/state/varys-canvas/recent.json` (`$VCANVAS_STATE`).
+- The list of recent items is in `~/.local/state/varys-canvas/recent.json` (`$VCANVAS_STATE`); recent
+  private items are listed inside the private root instead.
 
 ## Settings
 
 | Variable | Default | What it sets |
 | --- | --- | --- |
-| `VCANVAS_ROOT` | `~/varys-canvases` | where the boards are kept |
-| `VCANVAS_STATE` | `~/.local/state/varys-canvas` | the recent pages list |
+| `VCANVAS_ROOT` | `~/varys-canvases` | where open folders are kept; private ones go in the same path with `-private` added |
+| `VCANVAS_STATE` | `~/.local/state/varys-canvas` | the recent items list |
 | `VCANVAS_CHROME` | `/usr/bin/google-chrome` | the Chrome used for headless jobs |
 | `VCANVAS_COMMIT_IDLE_SECS` | `60` | the quiet time before a git commit |
 | `VCANVAS_TAILNET_HOST`, `VCANVAS_OWNER_LOGIN` | from `tailscale status` | the tailnet name and owner |
 
 ## How it works
 
-- `src/store.rs`: folders, canvases and pages. `src/git.rs`: history. `src/watch.rs`: the file
+- `src/store.rs`: folders, canvases, pages and notes. `src/space.rs`: the open and private roots, and
+  the switch between them. `src/search.rs`: search. `src/git.rs`: history. `src/watch.rs`: the file
   watcher. A page that another process wrote becomes a `page-changed` event; the server ignores
   its own writes by their hash.
 - `src/server.rs`: the JSON API, server-sent events, and the embedded web app (served at both `/`
   and `/canvas/`). Every write needs an `X-Vcanvas: 1` header, so another website can't post to
-  it.
+  it. Every save names the version it started from.
 - `src/headless.rs`: the headless Chrome jobs. Chrome runs with a temporary profile and
   `--host-resolver-rules="MAP * ~NOTFOUND, EXCLUDE 127.0.0.1"`, so it can't reach any other host.
   The page runs Excalidraw's own `convertToExcalidrawElements`, `exportToSvg` or `exportToBlob`,
   and posts the result back.
 - `src/cli.rs`: the commands. `web/`: the Vite + React front end, built into the binary with
-  `rust-embed`.
+  `rust-embed`. `web/src/note/`: the note editor.
 
 ## Development
 
 ```sh
 make build        # npm ci + vite build, then cargo build --release
-make test         # cargo test: storage, watcher, CLI (tests that need Chrome skip without it)
+make test         # cargo test: storage, notes, privacy, watcher, CLI (tests that need Chrome skip without it)
+make notices      # rewrite THIRD_PARTY.md after a dependency changes
 make e2e          # Playwright against a real server on a temporary root; screenshots in test/out/
 ```
 
@@ -192,7 +233,7 @@ Tests always use temporary directories. They never touch `~/varys-canvases` or a
 ## About Varys
 
 Varys is a personal orchestrator that runs a queue of AI agent sessions on one computer. Varys
-Canvas is its whiteboard: agents sketch plans and flows, and the person who runs Varys (in the
+Canvas is its notebook and whiteboard: agents sketch plans and flows, and the person who runs Varys (in the
 code, "the operator") reviews and edits them. Nothing in Varys Canvas depends on Varys. The words
 "operator" and "agent" in the code only record who last edited a page.
 
@@ -200,6 +241,10 @@ code, "the operator") reviews and edits them. Nothing in Varys Canvas depends on
 
 - [Excalidraw](https://github.com/excalidraw/excalidraw) (MIT License, © Excalidraw) draws every
   board. Version 0.17.6 is bundled, with its fonts, which have their own licences.
+- [Milkdown](https://github.com/Milkdown/milkdown) (MIT License, © Mirone and contributors) is the
+  note editor, with [CodeMirror](https://codemirror.net) for code and [KaTeX](https://katex.org) for
+  maths.
+- Every bundled package and font, with its licence: [THIRD_PARTY.md](THIRD_PARTY.md).
 - [tldraw](https://tldraw.dev) inspired the folders-and-pages layout. No tldraw code is used.
 
 ## License

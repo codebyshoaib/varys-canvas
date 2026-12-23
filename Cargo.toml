@@ -2,7 +2,7 @@
 name = "vcanvas"
 version = "0.1.0"
 edition = "2021"
-description = "Varys Canvas: local Excalidraw boards with folders, canvases and pages"
+description = "Varys Canvas: local Markdown notes and Excalidraw boards, in folders"
 license = "MIT"
 repository = "https://github.com/codebyshoaib/varys-canvas"
 readme = "README.md"
