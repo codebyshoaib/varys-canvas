@@ -2,7 +2,7 @@
 BIN := $(HOME)/.local/bin/vcanvas
 UNIT := $(HOME)/.config/systemd/user/varys-canvas.service
 
-.PHONY: all web build test e2e notices install seed clean
+.PHONY: all web build test check hooks e2e notices install seed clean
 
 all: build
 
@@ -13,8 +13,16 @@ build: web
 	touch src/server.rs   # re-embed web/dist
 	cargo build --release
 
-test: web
+test: web check
 	cargo test
+
+# Nobody's own files in the repository (needs only node and git).
+check:
+	node scripts/check-public.mjs
+
+# Run once in a clone you push from: checks every push the same way.
+hooks:
+	sh scripts/install-hooks.sh
 
 e2e: build
 	cd web && VCANVAS_BIN=$(CURDIR)/target/release/vcanvas npm run e2e

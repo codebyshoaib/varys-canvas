@@ -61,7 +61,18 @@ it; the folders inside follow.
 - **It doesn't reach back.** Making a folder private stops the next read. What an agent already read
   has already been sent to its AI provider, and the open history keeps the older versions.
 
-## Install
+## Install and set up your own
+
+This repository is the program only. It comes with nobody's folders, notes or boards, and yours
+never become part of it:
+
+- **You start empty.** The first run makes an empty data folder, `~/varys-canvases`, and
+  `~/varys-canvases-private` beside it for private folders. Make your first folder with **+ New**.
+- **Your files stay on your machine**, in that data folder, as plain Markdown and `.excalidraw` files
+  with a local git history that has no remote. Installing a new version or deleting your clone
+  doesn't touch them. Back the two folders up as you would any others.
+- **The data folder is always outside the clone.** Set `VCANVAS_ROOT` to keep it somewhere else;
+  `vcanvas` refuses one inside its own source.
 
 Requirements: Linux with `systemd --user`, Rust (stable, via [rustup](https://rustup.rs)),
 Node.js 18 or later with npm (to build the front end), `git`, and Google Chrome (for agent
@@ -72,7 +83,7 @@ git clone https://github.com/codebyshoaib/varys-canvas.git
 cd varys-canvas
 make install      # builds the web app and the binary, installs ~/.local/bin/vcanvas,
                   # and enables a systemd --user service on 127.0.0.1:8776
-vcanvas seed      # optional: starting folders and a sample board (safe to run again)
+vcanvas seed      # optional: three folders and a made-up sample board (safe to run again)
 ```
 
 Then open http://127.0.0.1:8776.
@@ -223,12 +234,26 @@ A line for an agent's instructions (for example `CLAUDE.md` or `AGENTS.md`):
 
 ```sh
 make build        # npm ci + vite build, then cargo build --release
-make test         # cargo test: storage, notes, privacy, watcher, CLI (tests that need Chrome skip without it)
+make test         # make check, then cargo test (tests that need Chrome skip without it)
 make notices      # rewrite THIRD_PARTY.md after a dependency changes
 make e2e          # Playwright against a real server on a temporary root; screenshots in test/out/
 ```
 
 Tests always use temporary directories. They never touch `~/varys-canvases` or a running service.
+
+### Nobody's files in the repository
+
+```sh
+make check        # refuses notes, boards, pictures and data that aren't on the samples list
+make hooks        # once in a clone you push from: checks every push the same way
+git config --add vcanvas.private "my-company.com"   # words of your own that must never go out
+```
+
+Every file that isn't program code has to be named in `scripts/public-files.txt`, and the samples
+there are all made up. The check also refuses home folders, tailnet names and email addresses, and
+the push check reads every outgoing commit, not only the last. It can't see what a picture shows, so
+look at a screenshot before you add it. `make hooks` changes no git settings: a global
+`core.hooksPath` keeps working, and the check runs if that hook calls the repository's own.
 
 ## About Varys
 

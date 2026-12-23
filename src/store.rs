@@ -265,6 +265,16 @@ pub(crate) fn join_rel(a: &str, b: &str) -> String {
     if a.is_empty() { b.to_string() } else { format!("{a}/{b}") }
 }
 
+/// True inside a copy of this program's source: a public repository is no place for anyone's files.
+pub fn in_source(root: &Path) -> bool {
+    let p = std::path::absolute(root).unwrap_or_else(|_| root.to_path_buf());
+    // Through links too, from the part of the path that is there.
+    let real = p.ancestors().find_map(|a| fs::canonicalize(a).ok());
+    p.ancestors().chain(real.iter().flat_map(|r| r.ancestors())).any(|a| {
+        fs::read_to_string(a.join("Cargo.toml")).is_ok_and(|t| t.lines().any(|l| l.trim() == "name = \"vcanvas\""))
+    })
+}
+
 pub(crate) fn parent_rel(rel: &str) -> String {
     rel.rsplit_once('/').map(|(p, _)| p.to_string()).unwrap_or_default()
 }

@@ -80,6 +80,9 @@ pub fn main() -> Result<i32> {
     if in_private(&root) {
         bail!("that isn't a place vcanvas can use");
     }
+    if crate::store::in_source(&root) {
+        bail!("{} is inside the program's own source. Keep your files outside it: ~/varys-canvases is the default", root.display());
+    }
     // Knowing the private root only keeps new names clear of it; nothing in it is ever read.
     let store = Store::new(&root).with_peer(Some(private_root(&root)));
     let rt = tokio::runtime::Runtime::new()?;

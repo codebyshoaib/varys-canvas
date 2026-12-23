@@ -12,3 +12,41 @@ REPORT-task*.md
 .env.*
 *.log
 .DS_Store
+
+# People's own things: this repository is the program only. Notes, boards, pictures and data live in
+# ~/varys-canvases, outside it. The files let back in are the made-up samples and the project's own
+# documents; scripts/public-files.txt is the full list, and a push is checked against it.
+varys-canvases*/
+*.assets/
+.state/
+canvas.json
+recent.json
+*.excalidraw
+*.excalidrawlib
+*.md
+*.markdown
+*.txt
+*.csv
+*.pdf
+*.png
+*.jpg
+*.jpeg
+*.gif
+*.webp
+*.avif
+*.heic
+*.svg
+*.zip
+*.gz
+*.db
+*.sqlite*
+!/README.md
+!/THIRD_PARTY.md
+!/scripts/public-files.txt
+!/web/notices/*.txt
+!/web/e2e/hard.md
+!/docs/screenshots/board.png
+!/docs/screenshots/conflict.png
+!/docs/screenshots/note.png
+!/docs/screenshots/note-phone.png
+!/docs/screenshots/phone.png

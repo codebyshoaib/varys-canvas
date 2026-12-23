@@ -1,0 +1,7 @@
+#!/bin/sh
+# Refuses a push that would make somebody's own files public: see scripts/check-public.mjs.
+# `make hooks` turns it on. It runs from the repository's own hooks, so it adds to a global
+# core.hooksPath that calls those, and never replaces one.
+top="$(git rev-parse --show-toplevel)" || exit 1
+command -v node >/dev/null || { echo "pre-push: node is needed to check what is being pushed" >&2; exit 1; }
+exec node "$top/scripts/check-public.mjs" --push "$1"

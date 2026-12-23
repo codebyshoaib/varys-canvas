@@ -1,0 +1,32 @@
+# Every file in this repository that isn't program code. The repository holds the program only:
+# nobody's folders, notes, boards or pictures. scripts/check-public.mjs refuses a file that is
+# neither code nor named here. Add one only if its content is made up, and let it through
+# .gitignore too.
+
+# about the project
+README.md
+LICENSE
+THIRD_PARTY.md
+web/notices/Apache-2.0.txt
+web/notices/OFL-1.1.txt
+web/notices/excalidraw-0.17.6.json
+scripts/public-files.txt
+
+# building it
+.gitignore
+.githooks/pre-push
+scripts/install-hooks.sh
+Makefile
+Cargo.toml
+Cargo.lock
+web/package.json
+web/package-lock.json
+
+# samples, all made up
+seed/varys-task-flow.json
+web/e2e/hard.md
+docs/screenshots/board.png
+docs/screenshots/conflict.png
+docs/screenshots/note.png
+docs/screenshots/note-phone.png
+docs/screenshots/phone.png
