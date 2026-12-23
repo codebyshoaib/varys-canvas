@@ -39,8 +39,9 @@ pub const LOGIN_HEADER: &str = "tailscale-user-login";
 pub enum Event {
     Tree,
     PageChanged { canvas: String, page: String, hash: String, by: String },
-    /// The app itself saved a page: pictures of it in open notes are drawn again.
-    PageSaved { canvas: String, page: String },
+    /// A browser saved a page: pictures of it in open notes are drawn again. `client` says which
+    /// browser, so another one with the same page open can take the new version.
+    PageSaved { canvas: String, page: String, hash: String, client: String },
     /// Someone else wrote a note's file.
     NoteChanged { path: String, hash: String },
     /// A browser saved a note; `client` says which, so the others can take it.
@@ -309,6 +310,8 @@ struct PutBody {
     doc: Value,
     /// The version the edit started from: a save that doesn't name one is refused.
     base: String,
+    #[serde(default)]
+    client: String,
 }
 
 /// The browser's save: the page's elements, its background and grid, and image files.
@@ -324,13 +327,14 @@ pub fn doc_from_client(doc: &Value) -> Value {
 
 async fn put_page(State(st): State<Arc<AppState>>, Query(q): Query<PageQ>, Json(b): Json<PutBody>) -> ApiResult<Json<Value>> {
     let s = st.clone();
+    let client = b.client.clone();
     let (h, q) = blocking(move || {
         let doc = doc_from_client(&b.doc);
         let h = s.space.of(&q.canvas).write_page(&q.canvas, &q.page, &doc, Some(&b.base), crate::store::OPERATOR)?;
         Ok((h, q))
     })
     .await?;
-    st.emit(Event::PageSaved { canvas: q.canvas, page: q.page });
+    st.emit(Event::PageSaved { canvas: q.canvas, page: q.page, hash: h.clone(), client });
     Ok(Json(json!({"hash": h})))
 }
 

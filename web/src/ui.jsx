@@ -14,7 +14,34 @@ export function Menu({ items, onClose, style, className }) {
     <div className={'menu ' + (className || '')} ref={ref} style={style} role="menu">
       {items.map((it, i) => it === '-' ? <div key={i} className="menu-sep" /> :
         it.note ? <div key={i} className="menu-note">{it.note}</div> :
-        <button key={i} role="menuitem" className={'menu-item' + (it.danger ? ' danger' : '')} onClick={() => { onClose(); it.onClick() }}>{it.label}</button>)}
+        <button key={i} role="menuitem" className={'menu-item' + (it.danger ? ' danger' : '')} style={it.depth ? { paddingLeft: 10 + it.depth * 14 } : undefined}
+          onClick={() => { onClose(); it.onClick() }}>{it.label}</button>)}
+    </div>
+  )
+}
+
+const ICONS = '📌 📝 📚 📖 🎓 💼 🏠 🗺️ 🧭 🎯 ✅ ⭐ 💡 🔥 🌱 🌙 ☀️ ⏰ 📅 💰 📊 🧩 🛠️ ⚙️ 💻 📱 🎨 🎵 📷 ✈️ 🚗 🏃 🧠 ❤️ 🤝 👨‍👩‍👧 🕌 🍽️ ☕ 🌍'.split(' ')
+
+/** A small picture for the top of a note: one of these, or any other emoji typed in. */
+export function IconPicker({ has, style, onPick, onClose }) {
+  const ref = useRef(null)
+  const [v, setV] = useState('')
+  useEffect(() => {
+    const f = (e) => { if (!ref.current?.contains(e.target)) onClose() }
+    const k = (e) => { if (e.key === 'Escape') onClose() }
+    const t = setTimeout(() => document.addEventListener('pointerdown', f), 0)
+    document.addEventListener('keydown', k)
+    return () => { clearTimeout(t); document.removeEventListener('pointerdown', f); document.removeEventListener('keydown', k) }
+  }, [onClose])
+  const own = () => { const t = v.trim(); if (/[^\x00-\x7f]/.test(t)) onPick([...t].slice(0, 7).join('')) }
+  return (
+    <div className="menu icon-menu" ref={ref} style={{ left: Math.min(style.left, window.innerWidth - 308), top: style.top }} role="dialog" aria-label="Icon for this note">
+      <div className="icon-grid">{ICONS.map((i) => <button key={i} onClick={() => onPick(i)}>{i}</button>)}</div>
+      <div className="icon-own">
+        <input value={v} onChange={(e) => setV(e.target.value)} placeholder="Or type an emoji" aria-label="Or type an emoji" onKeyDown={(e) => { if (e.key === 'Enter') own() }} />
+        <button className="btn small" onClick={own}>Use</button>
+        {has && <button className="btn small" onClick={() => onPick(null)}>Remove</button>}
+      </div>
     </div>
   )
 }

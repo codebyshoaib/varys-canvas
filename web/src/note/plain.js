@@ -1,5 +1,6 @@
 // The plain editor: the file's own text in a text box, front matter included, with the same bar.
 // It is there for whatever the rich editor can't do, and for phones where typing in it is poor.
+import { splitFrontMatter } from './markdown.js'
 import { choosePicture, uploadPicture } from './pictures.js'
 
 export function openPlain({ root, text, host, onChange }) {
@@ -59,6 +60,13 @@ export function openPlain({ root, text, host, onChange }) {
   return {
     read: () => box.value,
     set: (t) => { const at = box.selectionStart; box.value = t; box.setSelectionRange(at, at); grow() },
+    setFront: (f) => {
+      const at = box.value.length - box.selectionStart
+      box.value = f + splitFrontMatter(box.value).body
+      box.setSelectionRange(box.value.length - at, box.value.length - at)
+      grow()
+      onChange()
+    },
     run: (name) => run[name]?.(),
     focus: () => box.focus(),
     setDark: () => {},

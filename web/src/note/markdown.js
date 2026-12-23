@@ -10,6 +10,31 @@ export function splitFrontMatter(text) {
   return { front: m[0], body: text.slice(m[0].length) }
 }
 
+/** One plain value from the front matter, or ''. */
+export function frontValue(front, key) {
+  const m = new RegExp(`^${key}:[ \\t]*(.*?)[ \\t]*\\r?$`, 'm').exec(front)
+  if (!m) return ''
+  if (/^".*"$/.test(m[1])) { try { return JSON.parse(m[1]) } catch { return m[1].slice(1, -1) } }
+  return m[1].replace(/^'(.*)'$/, '$1')
+}
+
+/** Sets or takes out (null) that value; every other line stays as it is. Always in quotes, so a
+ *  picture's link follows when the note gets a new name. */
+export function setFrontValue(front, key, value) {
+  const line = value === null ? '' : `${key}: ${JSON.stringify(value)}`
+  if (!front) return line && `---\n${line}\n---\n\n`
+  const nl = front.includes('\r\n') ? '\r\n' : '\n'
+  const lines = front.split(nl)
+  const ends = () => lines.findIndex((l, i) => i > 0 && /^(---|\.\.\.)[ \t]*$/.test(l))
+  const at = lines.findIndex((l) => l.startsWith(key + ':'))
+  if (at > 0 && at < ends()) {
+    let n = 1 // with the lines that belong to it
+    while (/^[ \t]+\S/.test(lines[at + n] || '')) n++
+    lines.splice(at, n, ...(line ? [line] : []))
+  } else if (line) lines.splice(ends(), 0, line)
+  return lines.slice(1, ends()).some((l) => l.trim()) ? lines.join(nl) : ''
+}
+
 const RAW = /!?\[\[[^[\]\n]+\]\]/g
 const CALLOUT = /^\[![A-Za-z]+\][+-]?/
 

@@ -9,14 +9,15 @@ import { undoCommand } from '@milkdown/kit/plugin/history'
 import { clearTextInCurrentBlockCommand, headingSchema, liftListItemCommand, listItemSchema, paragraphSchema, toggleStrongCommand, wrapInBlockTypeCommand } from '@milkdown/kit/preset/commonmark'
 import { createTable } from '@milkdown/kit/preset/gfm'
 import { InputRule } from '@milkdown/kit/prose/inputrules'
-import { Plugin, TextSelection } from '@milkdown/kit/prose/state'
+import { Plugin, Selection, TextSelection } from '@milkdown/kit/prose/state'
 import { $inputRule, $node, $prose, $remark, $view } from '@milkdown/kit/utils'
 import { oneDark } from '@codemirror/theme-one-dark'
 import '@milkdown/crepe/theme/common/style.css'
 import './note.css'
+import { iconHtml } from '../icons.jsx'
 import { embedSpec } from './boards.js'
 import { boardBlocks, pictureUrl, splitFrontMatter, textWriter } from './markdown.js'
-import { boardPicture, choosePicture, uploadPicture } from './pictures.js'
+import { boardPicture, choosePicture, lastPicture, uploadPicture } from './pictures.js'
 
 const icon = (d) => `<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" style="fill:none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round" stroke-linecap="round">${d}</svg>`
 const BOARD_ICON = icon('<rect x="3.5" y="5" width="17" height="14" rx="2"/><path d="M8 14l3-4 2.5 3 1.5-2 2 3"/>')
@@ -45,59 +46,115 @@ const boardRule = $inputRule((ctx) => new InputRule(/^!\[\[([^[\]\n]+)\]\]$/, (s
   return state.tr.replaceWith($s.before(), $s.after(), [boardNode.type(ctx).create({ spec }), paragraphSchema.type(ctx).create()])
 }))
 
-const boardView = (host) => $view(boardNode, () => (node) => {
-  const dom = document.createElement('div')
-  dom.className = 'board-embed'
+const DRAW_AT_LEAST = 440 // the height there has to be to draw in
+const DRAW_TOOLS = 160 // what the tools take, so the drawing itself stays the size it was
+
+// The board as it is, in the middle of the text. A click on it opens it for drawing right there: the
+// app lays the editor over this block. The buttons show on hover and focus.
+const boardView = (host) => $view(boardNode, () => (node, view, getPos) => {
+  const make = (tag, cls, into) => { const el = document.createElement(tag); el.className = cls; into?.appendChild(el); return el }
+  const dom = make('div', 'board-embed')
   dom.contentEditable = 'false'
-  const head = dom.appendChild(document.createElement('div'))
-  head.className = 'board-head'
-  const name = head.appendChild(document.createElement('span'))
-  const open = head.appendChild(document.createElement('button'))
-  open.type = 'button'
-  open.textContent = 'Open board'
-  const pic = dom.appendChild(document.createElement('div'))
-  pic.className = 'board-pic'
+  const pic = make('div', 'board-pic', dom)
+  pic.tabIndex = 0
+  pic.setAttribute('role', 'button')
+  const tools = make('div', 'board-tools', dom)
+  const name = make('span', 'board-name', tools)
+  const button = (label, icon, f) => {
+    const b = make('button', '', tools)
+    b.type = 'button'
+    b.title = label
+    b.setAttribute('aria-label', label)
+    b.innerHTML = iconHtml(icon)
+    b.addEventListener('click', () => f(b))
+    return b
+  }
+  button('Full size', 'expand', () => host.draw(self, true))
+  button('More for this board', 'dots', (b) => host.embedMenu(b, self))
+  tools.addEventListener('mousedown', (e) => e.preventDefault())
   let at = null
   let turn = 0
+  const say = (text) => { pic.textContent = text }
+  const show = (img, p) => {
+    img.style.aspectRatio = p.w && p.h ? `${p.w} / ${p.h}` : ''
+    if (p.w) img.width = p.w
+    pic.replaceChildren(img)
+  }
+  const picture = (p) => {
+    const img = new Image()
+    img.alt = `Board: ${at.title}`
+    img.draggable = false
+    img.src = p.url
+    return img
+  }
   const draw = async () => {
     const mine = ++turn
     at = host.board(node.attrs.spec)
-    open.hidden = !at
-    name.textContent = at ? at.title : node.attrs.spec
-    head.title = at ? `${at.canvasTitle} / ${at.title}` : ''
-    if (!at) { pic.textContent = `There is no board called “${node.attrs.spec}”.`; return }
+    dom.classList.toggle('missing', !at)
+    name.textContent = at ? at.name : ''
+    if (!at) { say(`There is no board called “${node.attrs.spec}”.`); return }
+    pic.setAttribute('aria-label', `Draw on ${at.name}`)
+    const dark = host.dark()
+    const last = lastPicture(at.canvas, at.page, dark)
+    if (last?.url && !pic.firstElementChild) show(picture(last), last)
     try {
-      const url = await boardPicture(at.canvas, at.page, host.dark())
+      const p = await boardPicture(at.canvas, at.page, dark)
       if (mine !== turn) return
-      if (!url) { pic.textContent = 'This board is empty.'; return }
-      const img = new Image()
-      img.alt = `Board: ${at.title}`
-      img.draggable = false
-      img.src = url
+      if (!p.url) { say('Empty board. Click to draw.'); return }
+      const img = picture(p)
       await img.decode().catch(() => {})
-      if (mine === turn) pic.replaceChildren(img)
+      if (mine === turn) show(img, p)
     } catch {
-      if (mine === turn) pic.textContent = 'The board could not be drawn.'
+      if (mine === turn) say('The board could not be drawn.')
     }
   }
-  open.addEventListener('mousedown', (e) => e.preventDefault())
-  open.addEventListener('click', () => at && host.openBoard(at.canvas, at.page))
-  pic.addEventListener('dblclick', () => at && host.openBoard(at.canvas, at.page))
+  const self = {
+    dom,
+    spec: () => node.attrs.spec,
+    at: () => at,
+    redraw: draw,
+    editing: (on, full) => {
+      if (on && !dom.classList.contains('editing')) {
+        const room = (dom.closest('.note-scroll')?.clientHeight || 700) - 24
+        dom.style.height = Math.max(DRAW_AT_LEAST, Math.min(room, dom.offsetHeight + DRAW_TOOLS)) + 'px'
+      }
+      if (!on) dom.style.height = ''
+      dom.classList.toggle('editing', on)
+      if (on && !full) dom.scrollIntoView({ block: 'nearest', behavior: 'smooth' })
+    },
+    // Back to writing, on the line after the board.
+    after: () => {
+      const pos = getPos()
+      if (pos == null) return
+      view.dispatch(view.state.tr.setSelection(Selection.near(view.state.doc.resolve(pos + 1), 1)))
+      view.focus()
+    },
+    remove: () => { const pos = getPos(); if (pos != null) view.dispatch(view.state.tr.delete(pos, pos + node.nodeSize)) },
+  }
+  const start = () => { if (at && !dom.classList.contains('editing')) host.draw(self, false) }
+  pic.addEventListener('click', start)
+  pic.addEventListener('keydown', (e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); start() } })
   const off = host.listen((ev) => {
-    const mineChanged = (ev.type === 'page-saved' || ev.type === 'page-changed') && at && ev.canvas === at.canvas && ev.page === at.page
-    if (mineChanged || ev.type === 'theme' || ev.type === 'tree-loaded') draw()
+    const changed = (ev.type === 'page-saved' || ev.type === 'page-changed') && at && ev.canvas === at.canvas && ev.page === at.page
+    if (changed || ev.type === 'theme' || ev.type === 'tree-loaded') draw()
   })
+  const drop = host.addEmbed(self)
   draw()
   return {
     dom,
     update: (n) => {
       if (n.type.name !== 'board_embed') return false
-      if (n.attrs.spec !== node.attrs.spec) { node = n; draw() }
+      if (n.attrs.spec !== node.attrs.spec) {
+        if (dom.classList.contains('editing')) return false
+        node = n
+        draw()
+      }
       return true
     },
-    stopEvent: (e) => open.contains(e.target),
+    // Dragging it by its handle is the note's business; everything else on it is the board's.
+    stopEvent: (e) => !/^(drag|drop)/.test(e.type),
     ignoreMutation: () => true,
-    destroy: () => { turn++; off() },
+    destroy: () => { turn++; off(); drop() },
   }
 })
 
@@ -159,7 +216,15 @@ function runner(ctx, host) {
       doc.nodesBetween(Math.max(0, at - 1), doc.content.size, (n, pos) => { if (cell === null && n.type.name === 'table_header') cell = pos; return cell === null })
       if (cell !== null) view().dispatch(tr.setSelection(TextSelection.near(tr.doc.resolve(cell + 1))))
     },
+    // A new, empty board beside the note, in the text and ready to draw on.
     async board() {
+      try {
+        const spec = await host.newBoard()
+        insertBlock(ctx, boardNode.type(ctx).create({ spec }))
+        host.drawNew(spec)
+      } catch (e) { host.toast(e.message) }
+    },
+    async oldBoard() {
       const spec = await host.pickBoard()
       if (spec) insertBlock(ctx, boardNode.type(ctx).create({ spec }))
     },
@@ -203,8 +268,9 @@ export async function openRich({ root, text, host, onChange }) {
             named('task-list', 'Checklist'),
             named('h2', 'Heading'),
             named('table', 'Table'),
-            ['board', own('Board, new or existing', BOARD_ICON, () => run.board())],
+            ['board', own('Board', BOARD_ICON, () => run.board())],
             ['picture', own('Picture', PICTURE_ICON, () => run.picture())],
+            ['old-board', own('Board you already have', BOARD_ICON, () => run.oldBoard())],
           ])
           add('text', 'Text', [named('text', 'Plain text'), named('h1', 'Large heading'), named('h3', 'Small heading'), named('bullet-list', 'Bullet list'), named('ordered-list', 'Numbered list'), named('quote', 'Quote'), named('divider', 'Divider')])
           add('more', 'More', [named('code', 'Code'), named('math', 'Maths')])
@@ -234,6 +300,8 @@ export async function openRich({ root, text, host, onChange }) {
       crepe.setMarkdown(body, { addToHistory: false })
       ready = true
     },
+    // Front matter is kept beside the editor, so a change to it is told by hand.
+    setFront: (f) => { front = f; onChange() },
     run: (name) => run[name]?.(),
     focus: () => crepe.editor.action((ctx) => ctx.get(editorViewCtx).focus()),
     setDark: (d) => crepe.editor.action(setCodeMirrorTheme(d ? oneDark : [])),

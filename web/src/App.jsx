@@ -1,70 +1,37 @@
 import React, { Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import { convertToExcalidrawElements, Excalidraw, getSceneVersion, restoreElements } from '@excalidraw/excalidraw'
+import { createPortal } from 'react-dom'
 import { api, q } from './api.js'
-import { excalidrawJson, fontsReady, pngBlob, svgString } from './render.js'
+import { BoardFrame } from './board/BoardFrame.jsx'
+import BoardPane from './board/BoardPane.jsx'
+import { BoardDialog } from './BoardDialog.jsx'
+import { Icon } from './icons.jsx'
+import { hashFor, HOME, parseHash, saveTabs, savedTabs, useNav } from './nav.js'
+import { canvasesIn, resolveBoard, specFor } from './note/boards.js'
+import { Folder, Home } from './Pages.jsx'
+import { excalidrawJson, pngBlob, svgString } from './render.js'
+import { Search } from './Search.jsx'
+import { Sidebar } from './Sidebar.jsx'
+import { findBoard, noteName, parentOf, segsOf, topOf, walk } from './tree.js'
 import { AskDialog, Dialog, Menu, WhoDialog } from './ui.jsx'
-import { resolveBoard, specFor } from './note/boards.js'
 
 const NoteView = React.lazy(() => import('./note/NoteView.jsx'))
-
-const SAVE_AFTER_MS = 1000
 
 // ---------- helpers ----------
 
 const mq = window.matchMedia('(prefers-color-scheme: dark)')
-const useTheme = () => {
-  const [dark, setDark] = useState(mq.matches)
+const small = window.matchMedia('(max-width: 760px)') // a phone: one thing on the screen at a time
+const touch = window.matchMedia('(pointer: coarse)')
+const useMatch = (m) => {
+  const [on, setOn] = useState(m.matches)
   useEffect(() => {
-    const f = () => setDark(mq.matches)
-    mq.addEventListener('change', f)
-    return () => mq.removeEventListener('change', f)
+    const f = () => setOn(m.matches)
+    m.addEventListener('change', f)
+    return () => m.removeEventListener('change', f)
   }, [])
-  return dark ? 'dark' : 'light'
+  return on
 }
 
-function ago(ms) {
-  if (!ms) return ''
-  const s = Math.max(0, (Date.now() - ms) / 1000)
-  if (s < 60) return 'now'
-  if (s < 3600) return `${Math.floor(s / 60)} min`
-  if (s < 86400) return `${Math.floor(s / 3600)} h`
-  if (s < 172800) return 'yesterday'
-  return `${Math.floor(s / 86400)} days`
-}
-const stampMs = (s) => (s ? Date.parse(s) || 0 : 0)
-
-function parseHash() {
-  const h = location.hash.replace(/^#\/?/, '')
-  return h ? h.split('/').map((s) => { try { return decodeURIComponent(s) } catch { return s } }) : []
-}
-const enc = (s) => encodeURIComponent(s)
-const hashFor = (canvas, page) => '#/' + [...canvas.split('/').filter(Boolean).map(enc), ...(page ? [enc(page)] : [])].join('/')
-
-// All canvases, folders and notes in the tree, flattened.
-function walk(nodes, out = { folders: [], canvases: [], notes: [] }, depth = 0) {
-  for (const n of nodes || []) {
-    if (n.type === 'folder') { out.folders.push({ ...n, depth }); walk(n.children, out, depth + 1) }
-    else if (n.type === 'note') out.notes.push({ ...n, depth })
-    else out.canvases.push({ ...n, depth })
-  }
-  return out
-}
-
-function folderNames(path) {
-  return path.split('/').filter(Boolean)
-}
-
-const parentOf = (path) => path.split('/').slice(0, -1).join('/')
-const topOf = (path) => path.split('/')[0]
-const KINDS = { folder: 'folder', canvas: 'canvas', page: 'page', note: 'note' }
-
-// The words found, marked.
-function Marked({ text, words }) {
-  if (!words.length) return text
-  const re = new RegExp('(' + words.map((w) => w.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('|') + ')', 'gi')
-  return text.split(re).map((s, i) => (i % 2 ? <mark key={i}>{s}</mark> : s))
-}
-
+const KINDS = { folder: 'folder', canvas: 'board', page: 'page', note: 'note' }
 const download = (blob, name) => {
   const a = document.createElement('a')
   a.href = URL.createObjectURL(blob)
@@ -75,471 +42,79 @@ const download = (blob, name) => {
 }
 const fileName = (s) => (s || 'page').replace(/[\\/:*?"<>|]+/g, '-').trim() || 'page'
 
-// ---------- the sidebar ----------
-
-function Row({ depth, icon, label, active, open, onToggle, onClick, meta, tag, lock, onMenu, drag, drop, title, muted }) {
-  const [over, setOver] = useState(false)
-  return (
-    <div
-      className={'row' + (active ? ' active' : '') + (over ? ' over' : '') + (muted ? ' muted' : '')}
-      style={{ paddingLeft: 8 + depth * 14 }}
-      draggable={!!drag}
-      onDragStart={drag ? (e) => { e.dataTransfer.setData('application/x-vcanvas', JSON.stringify(drag)); e.dataTransfer.effectAllowed = 'move' } : undefined}
-      onDragOver={drop ? (e) => { if (e.dataTransfer.types.includes('application/x-vcanvas')) { e.preventDefault(); setOver(true) } } : undefined}
-      onDragLeave={drop ? () => setOver(false) : undefined}
-      onDrop={drop ? (e) => { e.preventDefault(); setOver(false); try { drop(JSON.parse(e.dataTransfer.getData('application/x-vcanvas'))) } catch {} } : undefined}
-      onContextMenu={onMenu ? (e) => { e.preventDefault(); onMenu(e.currentTarget) } : undefined}
-      title={title}
-    >
-      <span className={'caret' + (onToggle ? '' : ' none')} onClick={(e) => { e.stopPropagation(); onToggle && onToggle() }}>{onToggle ? (open ? '▾' : '▸') : ''}</span>
-      <button className="row-main" onClick={onClick || onToggle}>
-        <span className={'ico ico-' + icon} aria-hidden="true" />
-        <span className="label">{label}</span>
-        {tag && <span className="tag">{tag}</span>}
-        {lock && <span className="lock" title="Varys can’t read this">private</span>}
-        {meta && <span className="meta">{meta}</span>}
-      </button>
-      {onMenu && <button className="dots" aria-label={'More for ' + label} onClick={(e) => { e.stopPropagation(); onMenu(e.currentTarget) }}>⋯</button>}
-    </div>
-  )
-}
-
-// What the search found, asked again a moment after each key.
-function useSearch(query, data) {
-  const [found, setFound] = useState(null)
-  const ql = query.trim()
-  useEffect(() => {
-    if (!ql) { setFound(null); return }
-    let stop = false
-    const t = setTimeout(async () => {
-      const r = await api('GET', 'search?' + q({ q: ql })).catch(() => null)
-      if (!stop && r) setFound(r)
-    }, 150)
-    return () => { stop = true; clearTimeout(t) }
-  }, [ql, data])
-  return found
-}
-
-function Results({ found, words, onPick }) {
-  const groups = [['Notes', found?.notes], ['Text on boards', found?.boards], ['Names', found?.names]]
-  const n = groups.reduce((a, [, l]) => a + (l?.length || 0), 0)
-  if (!found) return <div className="row empty">Searching…</div>
-  return <>
-    <div className="found" role="status">{n ? `${n} found` : 'Nothing found'}</div>
-    {groups.filter(([, l]) => l?.length).map(([name, list]) => (
-      <div className="section" key={name}>
-        <div className="section-h">{name}</div>
-        {list.map((h) => (
-          <button key={h.kind + h.path + (h.page || '')} className="hit" onClick={() => onPick(h)}>
-            <span className="hit-title"><span className={'ico ico-' + h.kind} aria-hidden="true" /><span className="label"><Marked text={h.title} words={words} /></span></span>
-            {h.snippet && <span className="hit-text"><Marked text={h.snippet} words={words} /></span>}
-            {h.place && <span className="hit-place">{h.place}</span>}
-          </button>
-        ))}
-      </div>
-    ))}
-  </>
-}
-
-function Sidebar({ data, current, expanded, toggle, open, openNote, actions, query, setQuery, saveState }) {
-  const found = useSearch(query, data)
-  const words = query.trim().split(/\s+/).filter(Boolean)
-
-  const pageRows = (c, depth) => c.pages.map((p) => (
-    <Row key={c.path + '/' + p.id} depth={depth} icon="page" label={p.title}
-      active={current && current.canvas === c.path && current.page === p.id}
-      tag={p.by === 'agent' ? 'agent' : null}
-      onClick={() => open(c.path, p.id)}
-      onMenu={(el) => actions.menu(el, { kind: 'page', path: c.path, page: p.id, title: p.title })}
-      drag={{ kind: 'page', path: c.path, page: p.id }} />
-  ))
-
-  const nodeRows = (nodes, depth) => (nodes || []).map((n) => {
-    if (n.type === 'folder') {
-      const isOpen = expanded.has('f:' + n.path)
-      return (
-        <React.Fragment key={'f:' + n.path}>
-          <Row depth={depth} icon="folder" label={n.name} open={isOpen} onToggle={() => toggle('f:' + n.path)}
-            lock={n.private}
-            onMenu={(el) => actions.menu(el, { kind: 'folder', path: n.path, title: n.name })}
-            drag={{ kind: 'folder', path: n.path }}
-            drop={(d) => d.kind !== 'page' && actions.move(d, n.path)} />
-          {isOpen && nodeRows(n.children, depth + 1)}
-          {isOpen && !(n.children || []).length && <div className="row empty" style={{ paddingLeft: 8 + (depth + 1) * 14 + 18 }}>Empty</div>}
-        </React.Fragment>
-      )
-    }
-    if (n.type === 'note') {
-      return <Row key={'n:' + n.path} depth={depth} icon="note" label={n.title} lock={n.private} active={current?.note === n.path}
-        onClick={() => openNote(n.path)}
-        onMenu={(el) => actions.menu(el, { kind: 'note', path: n.path, title: n.title })}
-        drag={{ kind: 'note', path: n.path }} />
-    }
-    const isOpen = expanded.has('c:' + n.path)
-    return (
-      <React.Fragment key={'c:' + n.path}>
-        <Row depth={depth} icon="canvas" label={n.title} lock={n.private} open={isOpen} onToggle={() => toggle('c:' + n.path)}
-          active={current && current.canvas === n.path && !isOpen}
-          onClick={() => { if (!isOpen) toggle('c:' + n.path); if (n.pages[0]) open(n.path, n.pages[0].id) }}
-          onMenu={(el) => actions.menu(el, { kind: 'canvas', path: n.path, title: n.title })}
-          drag={{ kind: 'canvas', path: n.path }}
-          drop={(d) => d.kind === 'page' && actions.move(d, n.path)} />
-        {isOpen && pageRows(n, depth + 1)}
-        {isOpen && <Row depth={depth + 1} icon="plus" label="New page" muted onClick={() => actions.newPage(n.path)} />}
-      </React.Fragment>
-    )
-  })
-
-  let body
-  if (words.length) {
-    body = <Results found={found} words={words} onPick={actions.pick} />
-  } else {
-    body = <>
-      {data?.recent?.length > 0 && <div className="section">
-        <div className="section-h">Recent</div>
-        {data.recent.slice(0, 4).map((r) => (
-          <Row key={'r' + (r.note || r.canvas)} depth={0} icon={r.note ? 'note' : 'canvas'} label={r.title} meta={ago(r.at)} title={r.page_title}
-            active={false} onClick={() => (r.note ? openNote(r.note) : open(r.canvas, r.page))} />
-        ))}
-      </div>}
-      <div className="section folders">
-        <div className="section-h droppable"
-          onDragOver={(e) => { if (e.dataTransfer.types.includes('application/x-vcanvas')) e.preventDefault() }}
-          onDrop={(e) => { e.preventDefault(); try { const d = JSON.parse(e.dataTransfer.getData('application/x-vcanvas')); if (d.kind !== 'page') actions.move(d, '') } catch {} }}>Folders</div>
-        {nodeRows(data?.tree, 0)}
-      </div>
-    </>
+// Which note, board or folder an address names.
+function locate(flat, route) {
+  if (route.home) return { key: 'home', home: true }
+  const path = route.segs.join('/')
+  if (flat.notes.some((n) => n.path === path)) return { key: 'n:' + path, note: path }
+  for (let i = route.segs.length; i > 0; i--) {
+    const c = flat.canvases.find((c) => c.path === route.segs.slice(0, i).join('/'))
+    if (!c) continue
+    const p = c.pages.find((p) => p.id === route.segs[i]) || c.pages[0]
+    return { key: `b:${c.path}/${p?.id || ''}`, canvas: c.path, page: p?.id || null }
   }
-
-  const last = data?.lastCommit ? ago(data.lastCommit * 1000) : null
-  return (
-    <aside className={'sidebar' + (words.length ? ' searching' : '')}>
-      <div className="side-head">
-        <span className="logo">V</span>
-        <span className="brand">Varys Canvas</span>
-        <button className="btn small" onClick={(e) => actions.newMenu(e.currentTarget)}>+ New</button>
-      </div>
-      <div className="search"><input type="search" placeholder="Search names and text…" value={query} onChange={(e) => setQuery(e.target.value)} aria-label="Search names and text" /></div>
-      <nav className="tree">{body}</nav>
-      <div className="side-foot">{saveState} · history: {last ? (last === 'now' ? 'last commit just now' : `last commit ${last} ago`) : 'no commits yet'}</div>
-    </aside>
-  )
+  if (flat.folders.some((f) => f.path === path)) return { key: 'f:' + path, folder: path }
+  return { key: 'missing', missing: true }
 }
 
-// Which board goes in the note: one there is, or a new one.
-function BoardDialog({ boards, make, spec, onClose }) {
-  const [v, setV] = useState('')
-  const [err, setErr] = useState('')
-  const inp = useRef(null)
-  useEffect(() => { inp.current?.focus() }, [])
-  const words = v.trim().toLowerCase().split(/\s+/).filter(Boolean)
-  const place = (c) => folderNames(c.path).slice(0, -1).join(' / ')
-  const hits = boards.filter(({ c, p }) => { const s = `${c.title} ${p.title} ${place(c)}`.toLowerCase(); return words.every((w) => s.includes(w)) })
-  const fresh = async () => { if (!v.trim()) return; try { onClose(await make(v.trim())) } catch (e) { setErr(e.message) } }
-  return (
-    <Dialog title="Put a board in this note" onClose={() => onClose(null)} actions={<>
-      <button className="btn" onClick={() => onClose(null)}>Cancel</button>
-      <button className="btn primary" disabled={!v.trim()} onClick={fresh}>Make a new board</button>
-    </>}>
-      <label className="field"><span>Find a board, or name a new one</span>
-        <input ref={inp} value={v} onChange={(e) => setV(e.target.value)} onKeyDown={(e) => { if (e.key === 'Enter') { if (hits.length === 1) onClose(spec(hits[0].c.path, hits[0].p.id)); else if (!hits.length) fresh() } }} /></label>
-      <div className="pick">
-        {hits.slice(0, 40).map(({ c, p }) => (
-          <button key={c.path + '/' + p.id} onClick={() => onClose(spec(c.path, p.id))}>
-            <span className="ico ico-page" aria-hidden="true" /><span className="label">{c.title} / {p.title}</span><span className="meta">{place(c)}</span>
-          </button>
-        ))}
-        {!hits.length && <p className="hint">No board called that yet.</p>}
-      </div>
-      {err && <p className="err">{err}</p>}
-    </Dialog>
-  )
-}
+// A tab is { path, page?, from? }: a note, or a board and the note it was opened from.
+const tabKey = (t) => (t.page ? `b:${t.path}/${t.page}` : 'n:' + t.path)
+const tabHash = (t) => hashFor(t.path, t.page, { from: t.from })
 
 // ---------- the app ----------
 
 export default function App() {
-  const theme = useTheme()
+  const theme = useMatch(mq) ? 'dark' : 'light'
+  const phone = useMatch(small)
+  const nav = useNav()
+  const { route, go } = nav
   const [data, setData] = useState(null)
-  const [route, setRoute] = useState(parseHash())
-  const [current, setCurrent] = useState(null) // {canvas, page, doc, hash, key, title, canvasTitle, path}
+  const [current, setCurrent] = useState(null) // what is on the screen: as `locate` gives it
   const [status, setStatus] = useState({ text: 'Loading…', warn: false })
   const [toast, setToast] = useState(null)
-  const [conflict, setConflict] = useState(null)
   const [dialog, setDialog] = useState(null)
   const [menu, setMenu] = useState(null)
+  const [finding, setFinding] = useState(false)
   const [drawer, setDrawer] = useState(false)
-  const [query, setQuery] = useState('')
+  const [side, setSide] = useState(() => localStorage.getItem('vcanvas:side') !== '0')
   const [expanded, setExpanded] = useState(() => {
     try { return new Set(JSON.parse(localStorage.getItem('vcanvas:expanded') || '[]')) } catch { return new Set() }
   })
-
-  const apiRef = useRef(null)
-  const cur = useRef(null) // the open page, for callbacks: {canvas, page, title}
-  const base = useRef(null) // the hash of the file the scene started from
-  const savedVersion = useRef(null)
-  const dirty = useRef(false)
-  const saving = useRef(false)
-  const failed = useRef(null) // why the last save of a board didn't work
-  const timer = useRef(null)
-  const paused = useRef(false) // while the conflict prompt is open
-  const leaveNote = useRef(null) // saves the open note; set by it
-  const listeners = useRef(new Set()) // the open note and the boards in it, told of every event
-  const dataRef = useRef(null)
+  const [tabs, setTabs] = useState(() => savedTabs().tabs)
   const [plain, setPlain] = useState(() => localStorage.getItem('vcanvas:plain') === '1')
 
+  const pane = useRef(null) // the open board, wherever it is; set by it
+  const leaveNote = useRef(null) // saves the open note; set by it
+  const listeners = useRef(new Set()) // the open note and boards, told of every event
+  const dataRef = useRef(null)
+  const flat = useMemo(() => walk(data?.tree), [data])
+
   // For the e2e tests: a read-only look at the editor and the save state.
-  useEffect(() => { window.__vcanvas = { api: () => apiRef.current, state: () => ({ dirty: dirty.current, base: base.current, page: cur.current }) } }, [])
+  useEffect(() => { window.__vcanvas = { api: () => pane.current?.api(), state: () => pane.current?.state() } }, [])
 
   const tell = (ev) => { for (const f of [...listeners.current]) f(ev) }
+  const listen = useCallback((f) => { listeners.current.add(f); return () => listeners.current.delete(f) }, [])
+  const paneHost = useMemo(() => ({ status: setStatus, toast: setToast, listen }), [])
 
-  // ---- tree ----
+  // ---- the tree ----
   const loadTree = useCallback(async () => {
     try {
       dataRef.current = await api('GET', 'tree')
       setData(dataRef.current)
       tell({ type: 'tree-loaded' })
-    } catch (e) { setStatus({ text: 'Can\'t reach the app', warn: true }) }
+    } catch { setStatus({ text: 'Can’t reach the app', warn: true }) }
   }, [])
   useEffect(() => { loadTree() }, [loadTree])
   useEffect(() => { localStorage.setItem('vcanvas:expanded', JSON.stringify([...expanded])) }, [expanded])
+  useEffect(() => { localStorage.setItem('vcanvas:side', side ? '1' : '0') }, [side])
   const toggle = (k) => setExpanded((s) => { const n = new Set(s); n.has(k) ? n.delete(k) : n.add(k); return n })
-  const expandTo = (canvasPath) => setExpanded((s) => {
+  const reveal = (folder, canvas) => setExpanded((s) => {
     const n = new Set(s)
-    const segs = canvasPath.split('/')
-    for (let i = 1; i < segs.length; i++) n.add('f:' + segs.slice(0, i).join('/'))
-    n.add('c:' + canvasPath)
-    return n
-  })
-  const reveal = (folder) => setExpanded((s) => {
-    const n = new Set(s)
-    const segs = folder.split('/').filter(Boolean)
+    const segs = segsOf(folder)
     for (let i = 1; i <= segs.length; i++) n.add('f:' + segs.slice(0, i).join('/'))
+    if (canvas) n.add('c:' + canvas)
     return n
   })
-
-  // ---- routing: #/<folder>/<canvas dir>/<page id>, or #/<folder>/<title>.md for a note ----
-  useEffect(() => {
-    const f = () => setRoute(parseHash())
-    window.addEventListener('hashchange', f)
-    return () => window.removeEventListener('hashchange', f)
-  }, [])
-  const open = useCallback((canvas, page) => {
-    setDrawer(false)
-    const h = hashFor(canvas, page)
-    if (location.hash !== h) location.hash = h
-    else setRoute(parseHash())
-  }, [])
-
-  const openNote = useCallback((path) => open(path), [open])
-
-  // Which note, or canvas and page, the route names (or the most recent one, or the first one).
-  const target = useMemo(() => {
-    if (!data) return null
-    const { canvases, notes } = walk(data.tree)
-    const segs = route
-    const n = notes.find((n) => n.path === segs.join('/'))
-    if (n) return { note: n.path }
-    for (let i = segs.length; i > 0; i--) {
-      const c = canvases.find((c) => c.path === segs.slice(0, i).join('/'))
-      if (c) {
-        const pid = segs[i]
-        const p = c.pages.find((p) => p.id === pid) || c.pages[0]
-        return { canvas: c.path, page: p ? p.id : null }
-      }
-    }
-    if (segs.length) return { missing: true }
-    const r = data.recent?.[0]
-    if (r) return r.note ? { note: r.note } : { canvas: r.canvas, page: r.page }
-    const c = canvases.find((c) => c.pages.length)
-    return c ? { canvas: c.path, page: c.pages[0].id } : { none: true }
-  }, [data, route])
-
-  // ---- saving ----
-  const sceneVersion = () => (apiRef.current ? getSceneVersion(apiRef.current.getSceneElementsIncludingDeleted()) : 0)
-  const sceneDoc = () => {
-    const a = apiRef.current
-    const st = a.getAppState()
-    return { elements: a.getSceneElements(), appState: { viewBackgroundColor: st.viewBackgroundColor, gridSize: st.gridSize }, files: a.getFiles() }
-  }
-
-  const save = useCallback(async () => {
-    clearTimeout(timer.current)
-    const c = cur.current
-    if (!c || !apiRef.current || !dirty.current || paused.current) return
-    if (saving.current) { timer.current = setTimeout(save, 300); return }
-    saving.current = true
-    const v = sceneVersion()
-    setStatus({ text: 'Saving…', warn: false })
-    try {
-      const r = await api('PUT', 'page?' + q({ canvas: c.canvas, page: c.page }), { doc: sceneDoc(), base: base.current })
-      if (cur.current !== c) return
-      failed.current = null
-      base.current = r.hash
-      savedVersion.current = v
-      dirty.current = sceneVersion() !== v
-      setStatus(dirty.current ? { text: 'Not saved yet', warn: true } : { text: 'Saved', warn: false })
-      if (dirty.current) timer.current = setTimeout(save, SAVE_AFTER_MS)
-    } catch (e) {
-      failed.current = e
-      if (cur.current !== c) return
-      const theirs = e.status === 409 && await api('GET', 'page?' + q({ canvas: c.canvas, page: c.page })).catch(() => null)
-      if (theirs) {
-        showConflict(theirs)
-      } else {
-        setStatus({ text: 'Saving paused; retrying…', warn: true })
-        timer.current = setTimeout(save, 3000)
-      }
-    } finally {
-      saving.current = false
-    }
-  }, [])
-
-  const onChange = useCallback(() => {
-    if (!cur.current || !apiRef.current) return
-    const v = sceneVersion()
-    if (savedVersion.current === null) { savedVersion.current = v; return }
-    if (v === savedVersion.current) return
-    if (!dirty.current) { dirty.current = true; setStatus({ text: 'Not saved yet', warn: true }) }
-    clearTimeout(timer.current)
-    timer.current = setTimeout(save, SAVE_AFTER_MS)
-  }, [save])
-
-  // Save before leaving a page or the tab.
-  useEffect(() => {
-    const f = (e) => { if (dirty.current) { save(); e.preventDefault(); e.returnValue = '' } }
-    window.addEventListener('beforeunload', f)
-    return () => window.removeEventListener('beforeunload', f)
-  }, [save])
-
-  // Before anything else opens: what is on the screen is on disk, or kept beside what is there.
-  // False when neither worked: then it has to stay on the screen.
-  const leave = async () => {
-    if (leaveNote.current) await leaveNote.current()
-    const c = cur.current
-    if (!c || !apiRef.current) return true
-    failed.current = null
-    for (let i = 0; i < 20 && dirty.current && !paused.current && !failed.current?.status; i++) {
-      await save()
-      if (dirty.current) await new Promise((r) => setTimeout(r, 100))
-    }
-    if (!dirty.current && !paused.current) return true
-    if (!paused.current && !failed.current?.status) return false
-    // It changed on disk, or it is gone from there: keep this version as a page of its own.
-    const title = `${c.title} (mine)`
-    const doc = sceneDoc()
-    const pm = await api('POST', 'page', { canvas: c.canvas, title, doc }).catch(async (e) => {
-      if (!e.status) return null
-      const made = await api('POST', 'canvas', { folder: '', title })
-      return api('POST', 'page', { canvas: made.path, title, doc })
-    }).catch(() => null)
-    if (!pm) return false
-    setToast(`It changed on disk too. Your version is the page "${pm.title}".`)
-    paused.current = false
-    dirty.current = false
-    setConflict(null)
-    return true
-  }
-  // Back to the board that couldn't be saved.
-  const stay = () => {
-    setToast('This board isn’t saved: the app can’t reach the laptop. It stays open until it is.')
-    const h = hashFor(cur.current.canvas, cur.current.page)
-    if (location.hash !== h) { history.replaceState(null, '', h); setRoute(parseHash()) }
-  }
-
-  // ---- opening a note ----
-  useEffect(() => {
-    if (!target?.note || current?.note === target.note) return
-    let stop = false
-    ;(async () => {
-      const left = await leave()
-      if (stop) return
-      if (!left) { stay(); return }
-      cur.current = null
-      apiRef.current = null
-      dirty.current = false
-      setCurrent({ note: target.note })
-      setStatus({ text: 'Loading…', warn: false })
-      reveal(parentOf(target.note))
-      api('POST', 'recent', { note: target.note }).catch(() => {})
-    })()
-    return () => { stop = true }
-  }, [target, current?.note])
-
-  // ---- loading a page ----
-  useEffect(() => {
-    if (!target || target.note) return
-    if (target.page && cur.current && cur.current.canvas === target.canvas && cur.current.page === target.page) return
-    let stop = false
-    ;(async () => {
-      const left = await leave()
-      if (stop) return
-      if (!left) { stay(); return }
-      if (!target.page) {
-        cur.current = null
-        apiRef.current = null
-        dirty.current = false
-        setCurrent(target.canvas ? { canvas: target.canvas, page: null, empty: true } : null)
-        if (!target.canvas) setStatus({ text: target.missing ? 'That page is gone' : 'No pages yet', warn: !!target.missing })
-        return
-      }
-      const r = await api('GET', 'page?' + q({ canvas: target.canvas, page: target.page })).catch(() => null)
-      if (stop || !r) return
-      await fontsReady()
-      // Once more, for what was written or drawn while the page was fetched.
-      const still = await leave()
-      if (stop) return
-      if (!still) { stay(); return }
-      cur.current = { canvas: target.canvas, page: target.page, title: r.page?.title }
-      base.current = r.hash
-      savedVersion.current = null
-      dirty.current = false
-      apiRef.current = null
-      setConflict(null)
-      paused.current = false
-      setCurrent({ canvas: target.canvas, page: target.page, doc: r.doc, key: target.canvas + '/' + target.page + '/' + r.hash, title: r.page?.title, canvasTitle: r.canvasTitle, path: r.path })
-      setStatus({ text: 'Saved', warn: false })
-      expandTo(target.canvas)
-      api('POST', 'recent', { canvas: target.canvas, page: target.page }).catch(() => {})
-      document.title = `${r.page?.title} · ${r.canvasTitle} — Varys Canvas`
-    })()
-    return () => { stop = true }
-  }, [target, save])
-
-  // ---- someone else changed the page ----
-  const putScene = (doc) => {
-    const a = apiRef.current
-    if (!a) return
-    const els = restoreElements(doc.elements || [], null)
-    const files = Object.values(doc.files || {})
-    if (files.length) a.addFiles(files)
-    savedVersion.current = getSceneVersion(els)
-    a.updateScene({ elements: els, commitToHistory: false })
-    savedVersion.current = sceneVersion()
-    dirty.current = false
-  }
-
-  const showConflict = (theirs) => {
-    paused.current = true
-    clearTimeout(timer.current)
-    const mine = apiRef.current ? apiRef.current.getSceneElements().length : 0
-    const disk = (theirs.doc.elements || []).filter((e) => !e.isDeleted).length
-    setConflict({ theirs, mine, disk, by: theirs.page?.by || 'someone' })
-  }
-
-  const onPageChanged = useCallback(async (ev) => {
-    const c = cur.current
-    if (!c || ev.canvas !== c.canvas || ev.page !== c.page || ev.hash === base.current) return
-    const theirs = await api('GET', 'page?' + q({ canvas: c.canvas, page: c.page })).catch(() => null)
-    if (!theirs || cur.current !== c || theirs.hash === base.current) return
-    if (dirty.current || saving.current) { showConflict(theirs); return }
-    base.current = theirs.hash
-    putScene(theirs.doc)
-    setStatus({ text: 'Saved', warn: false })
-    setToast(theirs.page?.by === 'agent' ? 'Updated by an agent' : 'Updated on disk')
-  }, [])
-
-  useEffect(() => { if (!toast) return; const t = setTimeout(() => setToast(null), 4000); return () => clearTimeout(t) }, [toast])
 
   // ---- live events ----
   useEffect(() => {
@@ -552,146 +127,226 @@ export default function App() {
         let ev
         try { ev = JSON.parse(m.data) } catch { return }
         if (ev.type === 'tree' || ev.type === 'status') { clearTimeout(treeT); treeT = setTimeout(loadTree, 150) }
-        if (ev.type === 'page-changed') onPageChanged(ev)
         tell(ev)
       }
       es.onerror = () => { es.close(); setTimeout(connect, 3000) }
     }
     connect()
     return () => { es && es.close(); clearTimeout(treeT) }
-  }, [loadTree, onPageChanged])
+  }, [loadTree])
+  useEffect(() => { tell({ type: 'theme' }) }, [theme])
+  useEffect(() => { if (!toast) return; const t = setTimeout(() => setToast(null), 4000); return () => clearTimeout(t) }, [toast])
 
-  const resolve = async (choice) => {
-    const c = cur.current
-    const theirs = conflict.theirs
-    setConflict(null)
-    paused.current = false
-    if (choice === 'theirs') {
-      base.current = theirs.hash
-      putScene(theirs.doc)
-      setStatus({ text: 'Saved', warn: false })
-      return
+  // ---- going somewhere ----
+  const open = useCallback((path, page, more) => { setDrawer(false); go(hashFor(path, page, more)) }, [go])
+  const target = useMemo(() => (data && (route.home || route.segs.length) ? locate(flat, route) : null), [data, flat, route])
+
+  // An address that names nothing: what was open last, or the latest, or the first there is.
+  useEffect(() => {
+    if (!data || route.home || route.segs.length) return
+    const last = savedTabs()
+    const t = last.tabs.find((t) => tabKey(t) === last.active)
+    if (t && !locate(flat, parseHash(tabHash(t))).missing) { go(tabHash(t), { replace: true }); return }
+    const r = data.recent?.[0]
+    const c = flat.canvases.find((c) => c.pages.length)
+    go(r ? hashFor(r.note || r.canvas, r.note ? null : r.page) : c ? hashFor(c.path, c.pages[0].id) : HOME, { replace: true })
+  }, [data, route])
+
+  // Before anything else opens: what is on the screen is on disk, or kept beside what is there.
+  // False when neither worked: then it has to stay on the screen.
+  const leave = async () => {
+    if (pane.current && !(await pane.current.leave())) return false
+    if (leaveNote.current) await leaveNote.current()
+    // Once more, for what was drawn while the note was saved.
+    return !pane.current?.state().dirty || pane.current.leave()
+  }
+  const NOT_SAVED = 'This board isn’t saved: the app can’t reach the laptop. It stays open until it is.'
+
+  useEffect(() => {
+    if (!target || target.key === current?.key) return
+    let stop = false
+    ;(async () => {
+      const left = await leave()
+      if (stop) return
+      if (!left) {
+        setToast(NOT_SAVED)
+        go(current.note ? hashFor(current.note) : hashFor(current.canvas, current.page), { replace: true })
+        return
+      }
+      drawing(null)
+      setReadyFor(null)
+      setCurrent(target)
+      setStatus({ text: target.missing ? 'That page is gone' : target.note || target.page ? 'Loading…' : '', warn: !!target.missing })
+      if (target.note) {
+        reveal(parentOf(target.note))
+        api('POST', 'recent', { note: target.note }).catch(() => {})
+      } else if (target.page) {
+        reveal(parentOf(target.canvas), target.canvas)
+        api('POST', 'recent', { canvas: target.canvas, page: target.page }).catch(() => {})
+      }
+    })()
+    return () => { stop = true }
+  }, [target?.key, current?.key])
+
+  // ---- names for what is on the screen ----
+  const board = current?.canvas ? findBoard(flat, current.canvas, current.page) : null
+  const lastName = useRef('')
+  if (board) lastName.current = board.name
+  const hereName = current?.note ? noteName(current.note) : current?.canvas ? board?.name || lastName.current : current?.folder ? current.folder.split('/').pop() : ''
+  const here = current?.note ? parentOf(current.note) : current?.canvas ? parentOf(current.canvas) : current?.folder || ''
+  useEffect(() => { document.title = hereName ? `${hereName} — Varys Canvas` : 'Varys Canvas' }, [hereName])
+
+  // ---- tabs ----
+  const from = current?.canvas && route.from && flat.notes.some((n) => n.path === route.from) ? route.from : null
+  useEffect(() => {
+    if (!current?.note && !current?.page) return
+    const t = current.note ? { path: current.note } : { path: current.canvas, page: current.page, ...(from ? { from } : {}) }
+    setTabs((all) => {
+      const i = all.findIndex((x) => tabKey(x) === tabKey(t))
+      return i < 0 ? [...all, t] : all.map((x, n) => (n === i ? t : x))
+    })
+  }, [current?.key, from])
+  // One that is gone from the disk goes from the strip too.
+  useEffect(() => {
+    if (!data) return
+    const there = (t) => (t.page ? !!findBoard(flat, t.path, t.page) : flat.notes.some((n) => n.path === t.path))
+    setTabs((all) => (all.every(there) ? all : all.filter((t) => there(t) || tabKey(t) === current?.key)))
+  }, [data])
+  useEffect(() => { if (current) saveTabs(tabs, current.key) }, [tabs, current?.key])
+  const closeTab = (t) => {
+    const i = tabs.findIndex((x) => tabKey(x) === tabKey(t))
+    const next = tabs[i + 1] || tabs[i - 1]
+    setTabs(tabs.filter((_, n) => n !== i))
+    if (tabKey(t) === current?.key) go(next ? tabHash(next) : HOME)
+  }
+
+  // ---- drawing on a board in the note ----
+  // One board at a time. The editor lies over the board's place in the text; full size is the same
+  // editor in a larger frame, and an address of its own, so Back closes it.
+  const [draw, setDraw] = useState(null) // { view, canvas, page, name, full, id }
+  const drawRef = useRef(null)
+  const layer = useRef(null) // where the note has room for the editor
+  const [closing, setClosing] = useState(false)
+  const embeds = useRef(new Set()) // the boards in the open note
+  const wanted = useRef(null) // the one whose button was pressed, when a board is there twice
+  const [readyFor, setReadyFor] = useState(null)
+  const drawing = (d) => { drawRef.current = d; setDraw(d) }
+
+  const endDraw = async (focus) => {
+    const d = drawRef.current
+    if (!d) return true
+    setClosing(true)
+    try {
+      do {
+        if (pane.current && !(await pane.current.leave())) { setToast(NOT_SAVED); return false }
+        await d.view.redraw()
+      } while (pane.current?.state().dirty)
+      if (drawRef.current !== d) return true
+      drawing(null)
+      d.view.editing(false)
+      setStatus((s) => (s.warn ? s : { text: 'Saved', warn: false }))
+      if (focus && !touch.matches) d.view.after()
+      return true
+    } finally { setClosing(false) }
+  }
+  const beginDraw = async (view, full) => {
+    const d = drawRef.current
+    if (d?.view !== view) {
+      if (!(await endDraw())) return
+      const at = view.at()
+      if (!at) return
+      view.editing(true, full)
+      drawing({ view, full, canvas: at.canvas, page: at.page, name: at.name, id: (d?.id || 0) + 1 + Date.now() })
+    } else if (d.full !== full) {
+      view.editing(true, full)
+      drawing({ ...d, full })
     }
-    if (choice === 'both') {
-      const pm = await api('POST', 'page', { canvas: c.canvas, title: `${c.title} (theirs)`, doc: theirs.doc })
-      setToast(`Their version is now the page "${pm.title}"`)
+  }
+  const askDraw = (view, full) => {
+    if (!full && !small.matches) { beginDraw(view, false); return }
+    wanted.current = view
+    go(hashFor(noteRef.current, null, { board: view.spec() }))
+  }
+  const closeFull = () => (nav.within() ? nav.back() : go(hashFor(current.note), { replace: true }))
+
+  useEffect(() => {
+    if (!current?.note || target?.key !== current.key) return
+    const d = drawRef.current
+    if (route.board) {
+      const fits = (v) => v && embeds.current.has(v) && v.spec() === route.board && v.at()
+      const v = [d?.view, wanted.current, ...embeds.current].find(fits)
+      if (v) beginDraw(v, true)
+      else if (readyFor === current.note) go(hashFor(current.note), { replace: true })
+    } else if (d?.full) {
+      endDraw(true).then((ok) => { if (!ok) go(hashFor(current.note, null, { board: d.view.spec() }), { replace: true }) })
     }
-    base.current = theirs.hash
-    dirty.current = true
-    await save()
-    loadTree()
-  }
+  }, [route, target?.key, current?.key, readyFor])
 
-  // ---- sidebar actions ----
-  const flat = useMemo(() => walk(data?.tree), [data])
-  const folderPlaces = (exclude) => [{ value: '', label: 'Top level' }, ...flat.folders
-    .filter((f) => !exclude || (f.path !== exclude && !f.path.startsWith(exclude + '/')))
-    .map((f) => ({ value: f.path, label: '\u00a0\u00a0'.repeat(f.depth) + f.name }))]
-  const canvasPlaces = () => flat.canvases.map((c) => ({ value: c.path, label: [...folderNames(c.path).slice(0, -1), c.title].join(' / ') }))
-  const after = async (p) => { const r = await p; await loadTree(); return r }
-  const here = current?.note ? parentOf(current.note) : current?.canvas ? parentOf(current.canvas) : ''
-  const isPrivate = (path) => !!data?.tree.find((n) => n.path === topOf(path))?.private
-  const whoReads = (folder) => (folder && !isPrivate(folder) ? null : 'Private: Varys can’t read it.')
-  // The open page or note follows when it, or a folder above it, gets a new path.
-  const follow = (from, to) => {
-    const at = current?.note || current?.canvas
-    if (!at || (at !== from && !at.startsWith(from + '/'))) return
-    open(to + at.slice(from.length), current.note ? undefined : current.page)
-  }
-  const settle = async (t) => {
-    const at = current?.note || current?.canvas
-    if (at && (at === t.path || at.startsWith(t.path + '/')) && !(await leave())) throw new Error('This board isn’t saved yet: the app can’t reach the laptop.')
-  }
+  // Esc, or a click outside the board, goes back to writing.
+  useEffect(() => {
+    if (!draw) return
+    const key = (e) => {
+      if (e.key !== 'Escape' || document.querySelector('.menu, .scrim') || pane.current?.busy()) return
+      e.preventDefault()
+      e.stopPropagation()
+      draw.full ? closeFull() : endDraw(true)
+    }
+    const down = (e) => {
+      if (draw.full || draw.view.dom.contains(e.target) || e.target.closest?.('.board-frame, .excalidraw, .excalidraw-modal-container, .menu, .scrim, .toast')) return
+      // The board may get smaller as it closes: not under a pointer that is still down.
+      window.addEventListener('pointerup', () => endDraw(), { once: true, capture: true })
+    }
+    window.addEventListener('keydown', key, true)
+    window.addEventListener('pointerdown', down, true)
+    return () => { window.removeEventListener('keydown', key, true); window.removeEventListener('pointerdown', down, true) }
+  }, [draw])
 
-  const newPage = (canvas) => setDialog({
-    title: 'New page', label: 'Page title', initial: 'Page', okLabel: 'Make it',
-    onOk: async (title) => { const pm = await after(api('POST', 'page', { canvas, title })); open(canvas, pm.id) },
-  })
-  const newCanvas = () => setDialog({
-    title: 'New canvas', label: 'Canvas title', okLabel: 'Make it', places: folderPlaces(), place: here, hint: whoReads,
-    onOk: async (title, folder) => { const r = await after(api('POST', 'canvas', { folder, title })); open(r.path, r.page) },
-  })
-  const newNote = () => setDialog({
-    title: 'New note', label: 'Title', okLabel: 'Make it', places: folderPlaces(), place: here, hint: whoReads,
-    onOk: async (title, folder) => { const r = await after(api('POST', 'note', { folder, title })); openNote(r.path) },
-  })
-  const newFolder = () => setDialog({
-    title: 'New folder', label: 'Folder name', okLabel: 'Make it', places: folderPlaces(), place: '',
-    hint: (parent) => (parent ? whoReads(parent) : 'New folders start private: Varys can’t read them until you say so in the folder’s ⋯ menu.'),
-    onOk: async (name, parent) => { const r = await after(api('POST', 'folder', { parent, name })); setExpanded((s) => new Set([...s, 'f:' + r.path])) },
-  })
-
-  const actions = {
-    newPage,
-    pick: (h) => {
-      setQuery('')
-      if (h.kind === 'folder') reveal(h.path)
-      else if (h.kind === 'note') openNote(h.path)
-      else if (h.page) open(h.path, h.page)
-      else expandTo(h.path)
-    },
-    newMenu: (el) => {
-      const r = el.getBoundingClientRect()
-      setMenu({ x: r.left, y: r.bottom + 4, items: [
-        { label: 'New note', onClick: newNote },
-        ...(current?.canvas ? [{ label: 'New page', onClick: () => newPage(current.canvas) }] : []),
-        { label: 'New canvas', onClick: newCanvas },
-        { label: 'New folder', onClick: newFolder },
-      ] })
-    },
-    move: async (d, dest) => {
-      try {
-        await settle(d)
-        const r = await after(api('POST', 'move', { ...d, dest }))
-        if (d.kind !== 'page') follow(d.path, r.path)
-        if (d.kind === 'page' && current?.canvas === d.path && current?.page === d.page) open(r.path, r.page)
-      } catch (e) { setToast(e.message) }
-    },
-    menu: (el, t, first = []) => {
-      const r = el.getBoundingClientRect()
-      const what = KINDS[t.kind]
-      setMenu({ x: Math.min(r.left, window.innerWidth - 200), y: r.bottom + 2, items: [
-        ...first,
-        { label: 'Rename', onClick: () => setDialog({ title: `Rename ${what}`, label: t.kind === 'folder' ? 'Name' : 'Title', initial: t.title, okLabel: 'Rename',
-          onOk: async (title) => {
-            await settle(t)
-            const r = await after(api('POST', 'rename', { ...t, title }))
-            if (t.kind === 'folder' || t.kind === 'note') follow(t.path, r.path)
-            if (t.kind === 'page' && current?.page === t.page && current?.canvas === t.path) setCurrent((c) => ({ ...c, title }))
-            if (t.kind === 'canvas' && current?.canvas === t.path) setCurrent((c) => ({ ...c, canvasTitle: title }))
-          } }) },
-        { label: 'Move to…', onClick: () => setDialog({ title: `Move "${t.title}"`, okLabel: 'Move',
-          places: t.kind === 'page' ? canvasPlaces().filter((p) => p.value !== t.path) : folderPlaces(t.kind === 'folder' ? t.path : null),
-          onOk: async (_, dest) => actions.move(t, dest) }) },
-        { label: 'Duplicate', onClick: async () => {
-          try { await settle(t); const r = await after(api('POST', 'duplicate', t)); if (r.kind === 'page') open(r.path, r.page); if (r.kind === 'note') openNote(r.path) } catch (e) { setToast(e.message) }
-        } },
-        ...(t.kind === 'folder' ? [{ label: 'Who can read this…', onClick: () => setDialog({ who: t.path }) }] : []),
-        '-',
-        { label: 'Delete', danger: true, onClick: () => setDialog({ title: `Delete "${t.title}"?`, okLabel: 'Delete',
-          body: t.kind === 'note' ? 'This note and its pictures go. They stay in the history and can be brought back.' : t.kind === 'page' ? 'This page goes. It stays in the history and can be brought back.' : `This ${what} and everything in it goes. It stays in the history and can be brought back.`,
-          onOk: async () => {
-            await settle(t)
-            await after(api('POST', 'delete', t))
-            if (current?.note && (current.note === t.path || current.note.startsWith(t.path + '/'))) location.hash = '#/'
-            if (current?.canvas && (current.canvas === t.path || current.canvas.startsWith(t.path + '/')) && (t.kind !== 'page' || current.page === t.page)) {
-              cur.current = null
-              location.hash = t.kind === 'page' ? hashFor(t.path) : '#/'
-            }
-          } }) },
-      ] })
-    },
-  }
-
-  // ---- notes ----
+  // ---- what a note asks of the app ----
   // For the note on the screen, not the one the address names: it must be left before it closes.
+  const noteRef = useRef(null)
+  noteRef.current = current?.note
+  const at = (el) => { const r = el.getBoundingClientRect(); return { x: Math.min(r.left, window.innerWidth - 230), y: r.bottom + 4 } }
   const host = useMemo(() => current?.note && ({
     note: current.note,
     dark: () => mq.matches,
     toast: setToast,
-    listen: (f) => { listeners.current.add(f); return () => listeners.current.delete(f) },
+    listen,
+    ready: () => setReadyFor(current.note),
     board: (spec) => resolveBoard(dataRef.current?.tree, current.note, spec),
-    openBoard: (canvas, page) => open(canvas, page),
+    addEmbed: (view) => {
+      embeds.current.add(view)
+      return () => {
+        embeds.current.delete(view)
+        // Its block went from the text while it was drawn on: what is on it is saved first.
+        if (drawRef.current?.view === view) Promise.resolve(pane.current?.leave()).then(() => { if (drawRef.current?.view === view) drawing(null) })
+      }
+    },
+    draw: askDraw,
+    drawNew: (spec) => { const v = [...embeds.current].reverse().find((v) => v.spec() === spec); if (v) askDraw(v, false) },
+    embedMenu: (el, view) => {
+      const b = view.at()
+      setMenu({ ...at(el), items: [
+        ...(b ? [
+          { label: 'Draw here', onClick: () => askDraw(view, false) },
+          { label: 'Full size', onClick: () => askDraw(view, true) },
+          { label: 'Open in its own tab', onClick: () => open(b.canvas, b.page, { from: noteRef.current }) },
+          '-',
+        ] : []),
+        { label: 'Take out of this note', onClick: () => view.remove() },
+        ...(b ? [{ note: 'The board itself stays in the sidebar.' }] : []),
+      ] })
+    },
+    // Makes an empty board beside the note, named after it. Gives what to write in the note.
+    newBoard: async () => {
+      const folder = parentOf(current.note)
+      const used = new Set(canvasesIn(dataRef.current?.tree).filter((c) => c.folder === folder).map((c) => c.title.toLowerCase()))
+      const name = `${noteName(current.note).replace(/[/[\]|]/g, ' ').trim()} board`
+      let title = name
+      for (let n = 2; used.has(title.toLowerCase()); n++) title = `${name} ${n}`
+      const r = await api('POST', 'canvas', { folder, title })
+      await loadTree()
+      return specFor(dataRef.current.tree, current.note, r.path, r.page)
+    },
     // Asks which board to put in the note, or makes one beside it. Gives its name, or null.
     pickBoard: () => new Promise((resolve) => {
       const tree = dataRef.current?.tree
@@ -705,118 +360,242 @@ export default function App() {
       }, spec: (c, p) => specFor(tree, current.note, c, p) })
     }),
   }), [current?.note])
-  useEffect(() => { tell({ type: 'theme' }) }, [theme])
-  const noteTitle = current?.note ? current.note.split('/').pop().replace(/\.md$/, '') : ''
-  useEffect(() => { if (current?.note) document.title = `${noteTitle} — Varys Canvas` }, [current?.note])
+
+  // ---- making, renaming, moving, deleting ----
+  const folderPlaces = (exclude) => [{ value: '', label: 'Top level' }, ...flat.folders
+    .filter((f) => !exclude || (f.path !== exclude && !f.path.startsWith(exclude + '/')))
+    .map((f) => ({ value: f.path, label: '\u00a0\u00a0'.repeat(f.depth) + f.name }))]
+  const canvasPlaces = () => flat.canvases.map((c) => ({ value: c.path, label: [...segsOf(c.path).slice(0, -1), c.title].join(' / ') }))
+  const after = async (p) => { const r = await p; await loadTree(); return r }
+  const isPrivate = (path) => !!data?.tree.find((n) => n.path === topOf(path))?.private
+  const whoReads = (folder) => (folder && !isPrivate(folder) ? null : 'Private: Varys can’t read it.')
+  const inside = (path, top) => path === top || path?.startsWith(top + '/')
+  // Tabs and the open page follow when one, or a folder above it, gets a new path.
+  const follow = (was, now) => {
+    const moved = (p) => (inside(p, was) ? now + p.slice(was.length) : p)
+    setTabs((all) => all.map((t) => ({ ...t, path: moved(t.path), ...(t.from ? { from: moved(t.from) } : {}) })))
+    const open = current?.note || current?.canvas || current?.folder
+    if (inside(open, was) || inside(route.from, was)) go(hashFor(moved(open), current.page, { from: route.from && moved(route.from) }), { replace: true })
+  }
+  const settle = async (t) => {
+    const open = current?.note || current?.canvas
+    const drawn = drawRef.current?.canvas
+    if ((inside(open, t.path) || inside(drawn, t.path)) && !(await leave())) throw new Error('This board isn’t saved yet: the app can’t reach the laptop.')
+  }
+
+  const actions = {
+    home: () => { setDrawer(false); go(HOME) },
+    newPage: (canvas) => setDialog({
+      title: 'New page', label: 'Page title', initial: 'Page', okLabel: 'Make it',
+      onOk: async (title) => { const pm = await after(api('POST', 'page', { canvas, title })); open(canvas, pm.id) },
+    }),
+    newBoard: (folder = here) => setDialog({
+      title: 'New board', label: 'Title', okLabel: 'Make it', places: folderPlaces(), place: folder, hint: whoReads,
+      onOk: async (title, folder) => { const r = await after(api('POST', 'canvas', { folder, title })); open(r.path, r.page) },
+    }),
+    newNote: (folder = here) => setDialog({
+      title: 'New note', label: 'Title', okLabel: 'Make it', places: folderPlaces(), place: folder, hint: whoReads,
+      onOk: async (title, folder) => { const r = await after(api('POST', 'note', { folder, title })); open(r.path) },
+    }),
+    newFolder: (parent = '') => setDialog({
+      title: 'New folder', label: 'Folder name', okLabel: 'Make it', places: folderPlaces(), place: parent,
+      hint: (parent) => (parent ? whoReads(parent) : 'New folders start private: Varys can’t read them until you say so in the folder’s ⋯ menu.'),
+      onOk: async (name, parent) => { const r = await after(api('POST', 'folder', { parent, name })); reveal(r.path) },
+    }),
+    newMenu: (el, folder) => setMenu({ ...at(el), items: [
+      { label: 'New note', onClick: () => actions.newNote(folder) },
+      { label: 'New board', onClick: () => actions.newBoard(folder) },
+      ...(folder === undefined && board?.many ? [{ label: 'New page', onClick: () => actions.newPage(current.canvas) }] : []),
+      { label: 'New folder', onClick: () => actions.newFolder(folder) },
+    ] }),
+    pick: (h) => {
+      setFinding(false)
+      if (h.kind === 'folder') { reveal(h.path); open(h.path) } else open(h.path, h.page)
+    },
+    move: async (d, dest) => {
+      try {
+        await settle(d)
+        const r = await after(api('POST', 'move', { ...d, dest }))
+        if (d.kind !== 'page') follow(d.path, r.path)
+        else {
+          setTabs((all) => all.map((t) => (t.path === d.path && t.page === d.page ? { ...t, path: r.path, page: r.page } : t)))
+          if (current?.canvas === d.path && current.page === d.page) go(hashFor(r.path, r.page), { replace: true })
+        }
+      } catch (e) { setToast(e.message) }
+    },
+    menu: (el, t, first = []) => {
+      const what = KINDS[t.kind]
+      const c = t.kind === 'canvas' && flat.canvases.find((c) => c.path === t.path)
+      setMenu({ ...at(el), items: [
+        ...first,
+        { label: 'Rename', onClick: () => setDialog({ title: `Rename ${what}`, label: t.kind === 'folder' ? 'Name' : 'Title', initial: t.title, okLabel: 'Rename',
+          onOk: async (title) => {
+            await settle(t)
+            const r = await after(api('POST', 'rename', { ...t, title }))
+            if (t.kind === 'folder' || t.kind === 'note') follow(t.path, r.path)
+          } }) },
+        ...(c ? [{ label: 'Add a page', onClick: () => actions.newPage(t.path) }] : []),
+        { label: 'Move to…', onClick: () => setDialog({ title: `Move “${t.title}”`, okLabel: 'Move',
+          places: t.kind === 'page' ? canvasPlaces().filter((p) => p.value !== t.path) : folderPlaces(t.kind === 'folder' ? t.path : null),
+          onOk: async (_, dest) => actions.move(t, dest) }) },
+        { label: 'Duplicate', onClick: async () => {
+          try {
+            await settle(t)
+            const r = await after(api('POST', 'duplicate', t))
+            if (r.kind === 'page') open(r.path, r.page)
+            if (r.kind === 'note') open(r.path)
+          } catch (e) { setToast(e.message) }
+        } },
+        ...(t.kind === 'folder' ? [{ label: 'Who can read this…', onClick: () => setDialog({ who: t.path }) }] : []),
+        '-',
+        { label: 'Delete', danger: true, onClick: () => setDialog({ title: `Delete “${t.title}”?`, okLabel: 'Delete',
+          body: t.kind === 'note' ? 'This note and its pictures go. They stay in the history and can be brought back.' : t.kind === 'page' || (c && c.pages.length < 2) ? `This ${what} goes. It stays in the history and can be brought back.` : `This ${what} and everything in it goes. It stays in the history and can be brought back.`,
+          onOk: async () => {
+            await settle(t)
+            const goes = (x) => (t.kind === 'page' ? x.path === t.path && x.page === t.page : inside(x.path, t.path))
+            const shown = current?.key !== 'home' && current && goes({ path: current.note || current.canvas || current.folder, page: current.page })
+            const left = tabs.filter((x) => !goes(x))
+            await api('POST', 'delete', t)
+            setTabs(left)
+            if (shown) go(left.length ? tabHash(left.at(-1)) : HOME, { replace: true })
+            await loadTree()
+          } }) },
+      ] })
+    },
+  }
+
   const renameNote = async (title) => {
-    const from = current.note
+    const was = current.note
     await leave()
-    const r = await after(api('POST', 'rename', { kind: 'note', path: from, title }))
-    openNote(r.path)
-  }
-  const noteMenu = (el) => {
-    const t = { kind: 'note', path: current.note, title: noteTitle }
-    actions.menu(el, t, [
-      { label: plain ? 'Rich editing' : 'Edit as plain Markdown', onClick: async () => { await leave(); localStorage.setItem('vcanvas:plain', plain ? '0' : '1'); setPlain(!plain) } },
-      { label: 'Download .md', onClick: async () => { await leave(); const r = await api('GET', 'note?' + q({ path: t.path })); download(new Blob([r.text], { type: 'text/markdown' }), noteTitle + '.md') } },
-      ...(here ? [{ label: 'Who can read this…', onClick: () => setDialog({ who: here }) }] : []),
-      '-',
-    ])
+    const r = await after(api('POST', 'rename', { kind: 'note', path: was, title }))
+    follow(was, r.path)
   }
 
-  // ---- sticky notes on boards ----
-  const sticky = () => {
-    const a = apiRef.current
-    if (!a) return
-    const st = a.getAppState()
-    const els = a.getSceneElementsIncludingDeleted()
-    const [w, h] = [200, 150]
-    let x = Math.round(st.width / 2 / st.zoom.value - st.scrollX - w / 2)
-    let y = Math.round(st.height / 2 / st.zoom.value - st.scrollY - h / 2)
-    while (els.some((e) => !e.isDeleted && Math.abs(e.x - x) < 8 && Math.abs(e.y - y) < 8)) { x += 24; y += 24 }
-    const [el] = convertToExcalidrawElements([{ type: 'rectangle', x, y, width: w, height: h, backgroundColor: '#ffec99', strokeColor: '#1e1e1e', fillStyle: 'solid', strokeWidth: 1 }])
-    a.setActiveTool({ type: 'selection' })
-    a.updateScene({ elements: [...els, el], appState: { selectedElementIds: { [el.id]: true } }, commitToHistory: true })
-    // Enter on a selected shape starts typing in it.
-    setTimeout(() => document.querySelector('.excalidraw-container')?.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true })), 60)
-  }
-
-  // ---- export ----
-  const doExport = async (kind) => {
-    const c = cur.current
-    if (!c || !apiRef.current) return
-    const doc = sceneDoc()
-    const name = fileName(current?.title)
+  // ---- the ⋯ menu of what is open ----
+  const exportAs = async (kind, name) => {
+    if (!pane.current?.api()) return
+    const doc = pane.current.scene()
     try {
-      if (kind === 'png') download(await pngBlob(doc, false), name + '.png')
-      if (kind === 'svg') download(new Blob([await svgString(doc, false)], { type: 'image/svg+xml' }), name + '.svg')
-      if (kind === 'excalidraw') download(new Blob([excalidrawJson(doc)], { type: 'application/json' }), name + '.excalidraw')
+      if (kind === 'png') download(await pngBlob(doc, false), fileName(name) + '.png')
+      if (kind === 'svg') download(new Blob([await svgString(doc, false)], { type: 'image/svg+xml' }), fileName(name) + '.svg')
+      if (kind === 'excalidraw') download(new Blob([excalidrawJson(doc)], { type: 'application/json' }), fileName(name) + '.excalidraw')
     } catch (e) { setToast('Export failed: ' + e.message) }
   }
-  const exportMenu = (el) => {
-    const r = el.getBoundingClientRect()
-    setMenu({ x: r.right - 210, y: r.bottom + 4, className: 'export-menu', items: [
-      { label: 'PNG image', onClick: () => doExport('png') },
-      { label: 'SVG image', onClick: () => doExport('svg') },
-      { label: '.excalidraw file', onClick: () => doExport('excalidraw') },
-      '-',
-      { note: 'This page · light background' },
-    ] })
+  const exports = (name) => [
+    { label: 'Save as PNG image', onClick: () => exportAs('png', name) },
+    { label: 'Save as SVG image', onClick: () => exportAs('svg', name) },
+    { label: 'Save as .excalidraw file', onClick: () => exportAs('excalidraw', name) },
+  ]
+  const who = here ? [{ label: 'Who can read this…', onClick: () => setDialog({ who: here }) }] : []
+  const more = (el) => {
+    if (draw?.full) {
+      setMenu({ ...at(el), items: [...exports(draw.name), '-', { label: 'Open in its own tab', onClick: () => open(draw.canvas, draw.page, { from: current.note }) }] })
+    } else if (current?.note) {
+      actions.menu(el, { kind: 'note', path: current.note, title: hereName }, [
+        { label: plain ? 'Rich editing' : 'Edit as plain Markdown', onClick: async () => { if (!(await endDraw())) return; await leave(); localStorage.setItem('vcanvas:plain', plain ? '0' : '1'); setPlain(!plain) } },
+        { label: 'Save as .md file', onClick: async () => { await leave(); const r = await api('GET', 'note?' + q({ path: current.note })); download(new Blob([r.text], { type: 'text/markdown' }), hereName + '.md') } },
+        ...who, '-',
+      ])
+    } else if (board) {
+      actions.menu(el, board.many ? { kind: 'page', path: current.canvas, page: current.page, title: board.p.title } : { kind: 'canvas', path: current.canvas, title: board.c.title }, [...exports(hereName), ...who, '-'])
+    } else if (current?.folder) actions.menu(el, { kind: 'folder', path: current.folder, title: hereName })
   }
 
+  // ---- the path, and the way back ----
+  const steps = (folder) => segsOf(folder).map((name, i, all) => ({ name, go: () => open(all.slice(0, i + 1).join('/')) }))
+  // To the note a board was opened from: one step back when that is where it is, so it is found as it was left.
+  const toNote = () => (draw?.full ? closeFull() : nav.within() ? nav.back() : open(from))
+  let crumbs = steps(here)
+  let last = hereName
+  let origin = null
+  if (draw?.full) { origin = hereName; crumbs.push({ name: hereName, go: toNote }); last = draw.name }
+  else if (from) { origin = noteName(from); crumbs = [...steps(parentOf(from)), { name: origin, go: toNote }] }
+  else if (current?.folder) crumbs = steps(parentOf(current.folder))
+  else if (board?.many) crumbs.push({ name: board.c.title, go: () => open(current.canvas, board.c.pages[0].id) })
+
+  const canBack = nav.i > 0
+  const back = () => {
+    if (canBack) nav.back()
+    else if (origin) toNote()
+    else setDrawer(true) // on a phone: the list everything was opened from
+  }
+
+  useEffect(() => {
+    const f = (e) => {
+      if (e.key.toLowerCase() !== 'k' || !(e.ctrlKey || e.metaKey) || e.shiftKey || e.altKey || e.target.closest?.('.excalidraw')) return
+      e.preventDefault()
+      setFinding(true)
+    }
+    window.addEventListener('keydown', f, true)
+    return () => window.removeEventListener('keydown', f, true)
+  }, [])
+
   // ---- render ----
-  const crumbs = current?.note ? folderNames(here) : current?.canvas ? [...folderNames(current.canvas).slice(0, -1), current.canvasTitle || flat.canvases.find((c) => c.path === current.canvas)?.title].filter(Boolean) : []
-  const saveState = status.warn ? status.text : 'All saved'
+  const place = current?.folder ? flat.folders.find((f) => f.path === current.folder) : null
+  const passing = current?.home ? { icon: 'plus', name: 'New tab' } : current?.folder ? { icon: 'folder', name: hereName } : null
+  const drawable = !!draw?.full || !!current?.page
+  const label = (t) => (t.page ? findBoard(flat, t.path, t.page)?.name : noteName(t.path)) || '…'
+  const tool = (icon, name, onClick, more = {}) => <button className="tool" aria-label={name} title={name} onClick={onClick} {...more}><Icon name={icon} /></button>
 
   return (
-    <div className={'shell' + (drawer ? ' drawer-open' : '')}>
-      <Sidebar data={data} current={current} expanded={expanded} toggle={toggle} open={open} openNote={openNote} actions={actions}
-        query={query} setQuery={setQuery} saveState={saveState} />
+    <div className={'shell' + (drawer ? ' drawer-open' : '') + (side ? '' : ' no-side') + (draw?.full ? ' board-full' : '')}>
+      <Sidebar data={data} current={current} expanded={expanded} toggle={toggle} open={open} actions={actions}
+        saveState={status.warn ? status.text : 'All saved'} onHide={() => (phone ? setDrawer(false) : setSide(false))} />
       <div className="drawer-scrim" onClick={() => setDrawer(false)} />
       <main className="main">
-        <header className="topbar">
-          <button className="hamburger" aria-label="Folders" onClick={() => setDrawer(true)}>☰</button>
-          <div className="crumbs">
-            {crumbs.map((c, i) => <span key={i} className="crumb">{c}<span className="sep"> / </span></span>)}
-            <b className="here">{current?.note ? noteTitle : current?.title || (current?.empty ? 'No pages yet' : '')}</b>
+        {!phone && <div className="tabs">
+          {!side && tool('sidebar', 'Show the sidebar', () => setSide(true))}
+          <div className="tab-list" role="tablist" aria-label="Open notes and boards">
+            {tabs.map((t) => {
+              const on = tabKey(t) === current?.key
+              return (
+                <div key={tabKey(t)} className={'tab' + (on ? ' on' : '')} title={label(t)} ref={on ? (el) => el?.scrollIntoView({ block: 'nearest', inline: 'nearest' }) : undefined}
+                  onAuxClick={(e) => { if (e.button === 1) { e.preventDefault(); closeTab(t) } }}>
+                  <button role="tab" aria-selected={on} className="tab-main" onClick={() => go(tabHash(t))}><Icon name={t.page ? 'board' : 'note'} size={16} /><span className="label">{label(t)}</span></button>
+                  <button className="tab-x" aria-label={'Close ' + label(t)} title="Close" onClick={() => closeTab(t)}><Icon name="close" size={14} /></button>
+                </div>
+              )
+            })}
+            {passing && <div className="tab on"><button role="tab" aria-selected="true" className="tab-main"><Icon name={passing.icon} size={16} /><span className="label">{passing.name}</span></button></div>}
           </div>
-          <span className={'status' + (status.warn ? ' warn' : '')} data-testid="status">{status.text}</span>
-          {current?.note ? <button className="btn small more" aria-label="More for this note" onClick={(e) => noteMenu(e.currentTarget)}>⋯</button> : <>
-            <button className="btn small sticky" disabled={!current?.doc} onClick={sticky} aria-label="Sticky note"><span className="ico ico-sticky" aria-hidden="true" /><span className="words">Sticky note</span></button>
-            <button className="btn small export" disabled={!current?.doc} onClick={(e) => exportMenu(e.currentTarget)}>Export ▾</button>
+          {!current?.home && tool('plus', 'New tab', () => go(HOME))}
+        </div>}
+        <header className="topbar">
+          {phone ? <>{tool('sidebar', 'Folders', () => setDrawer(true))}{tool('back', 'Back', back)}</> : <>
+            {tool('back', 'Back', back, { disabled: !canBack && !origin, title: 'Back (Alt+←)' })}
+            {tool('forward', 'Forward', nav.forward, { disabled: nav.i >= nav.max, title: 'Forward (Alt+→)' })}
           </>}
+          {origin && <button className="origin" onClick={toNote} aria-label={`Back to ${origin}`}>{!phone && <span aria-hidden="true">←</span>}<span className="label">{origin}</span></button>}
+          <nav className="crumbs" aria-label="Path">
+            {crumbs.map((c, i) => <React.Fragment key={i}><button className="crumb" onClick={c.go}>{c.name}</button><span className="sep"> › </span></React.Fragment>)}
+            <b className="here">{last}</b>
+          </nav>
+          <span className={'status' + (status.warn ? ' warn' : '')} data-testid="status">{status.text}</span>
+          {drawable && tool('sticky', 'Sticky note', () => pane.current?.sticky())}
+          {!draw?.full && tool('plus', 'New', (e) => actions.newMenu(e.currentTarget))}
+          {!(phone && draw?.full) && tool('search', 'Search', () => setFinding(true))}
+          {(current?.note || current?.page || current?.folder) && tool('dots', draw?.full || current.page ? 'More for this board' : current.note ? 'More for this note' : 'More for this folder', (e) => more(e.currentTarget))}
+          {draw?.full && <button className="btn primary small done-full" onClick={toNote}>Done</button>}
         </header>
         <div className="stage">
           {current?.note ? (
             <Suspense fallback={<div className="placeholder">Loading…</div>}>
-              {host && <NoteView key={current.note + (plain ? '?plain' : '')} path={current.note} title={noteTitle} plain={plain} dark={theme === 'dark'} host={host}
-                leaveRef={leaveNote} setStatus={setStatus} onRename={renameNote} />}
+              {host && <NoteView key={current.note + (plain ? '?plain' : '')} path={current.note} title={hereName} plain={plain} dark={theme === 'dark'} host={host}
+                leaveRef={leaveNote} layerRef={layer} setStatus={setStatus} onRename={renameNote} />}
             </Suspense>
-          ) : current?.doc ? (
-            <Excalidraw
-              key={current.key}
-              theme={theme}
-              excalidrawAPI={(a) => {
-                apiRef.current = a
-                // Fit the board in view, as the artifact did, but never zoom in past 100%.
-                setTimeout(() => {
-                  a.scrollToContent(undefined, { fitToContent: true, animate: false })
-                  if (a.getAppState().zoom.value > 1) { a.updateScene({ appState: { zoom: { value: 1 } } }); a.scrollToContent(undefined, { animate: false }) }
-                }, 120)
-              }}
-              initialData={{ elements: current.doc.elements || [], appState: { viewBackgroundColor: current.doc.appState?.viewBackgroundColor || '#ffffff', gridSize: current.doc.appState?.gridSize ?? null }, files: current.doc.files || {}, scrollToContent: true }}
-              onChange={onChange}
-              UIOptions={{ canvasActions: { export: false, saveAsImage: false, saveToActiveFile: false, toggleTheme: false } }}
-            />
-          ) : (
-            <div className="placeholder">
-              {current?.empty ? <button className="btn" onClick={() => newPage(current.canvas)}>+ New page</button> : data && !data.tree.length ? 'No canvases yet. Use + New.' : status.text}
-            </div>
-          )}
+          ) : current?.page ? (
+            <BoardPane key={current.key} canvas={current.canvas} page={current.page} title={hereName} theme={theme} host={paneHost} paneRef={pane} />
+          ) : current?.home ? <Home data={data} open={open} actions={actions} />
+            : place ? <Folder node={place} go={open} open={open} actions={actions} />
+            : <div className="placeholder">{current?.canvas ? <button className="btn" onClick={() => actions.newPage(current.canvas)}>Add a page</button> : status.text}</div>}
         </div>
       </main>
+      {draw && createPortal(
+        <BoardFrame key={draw.id} view={draw.view} layer={layer.current} full={draw.full} closing={closing} onFull={() => askDraw(draw.view, true)} onDone={() => endDraw(true)}
+          canvas={draw.canvas} page={draw.page} title={draw.name} theme={theme} host={paneHost} paneRef={pane} />, layer.current)}
 
-      {menu && <Menu items={menu.items} className={menu.className} style={{ left: Math.max(8, menu.x), top: menu.y }} onClose={() => setMenu(null)} />}
+      {menu && <Menu items={menu.items} style={{ left: Math.max(8, menu.x), top: menu.y }} onClose={() => setMenu(null)} />}
+      {finding && <Search onPick={actions.pick} onClose={() => setFinding(false)} />}
       {dialog?.who !== undefined && <WhoDialog folder={dialog.who} top={topOf(dialog.who)} isPrivate={isPrivate(dialog.who)}
         onSet={async (priv) => { await leave(); await after(api('POST', 'private', { path: topOf(dialog.who), private: priv })) }} onClose={() => setDialog(null)} />}
       {dialog?.boards && <BoardDialog {...dialog} onClose={(v) => { setDialog(null); dialog.resolve(v ?? null) }} />}
@@ -826,16 +605,6 @@ export default function App() {
           <button className="btn danger" onClick={async () => { try { await dialog.onOk(); setDialog(null) } catch (e) { setToast(e.message); setDialog(null) } }}>{dialog.okLabel}</button>
         </>}><p>{dialog.body}</p></Dialog>
       ) : <AskDialog {...dialog} onClose={() => setDialog(null)} />)}
-      {conflict && (
-        <Dialog title="This page changed on disk" actions={<>
-          <button className="btn" onClick={() => resolve('both')}>Keep both (theirs as a new page)</button>
-          <button className="btn" onClick={() => resolve('theirs')}>Take theirs</button>
-          <button className="btn primary" onClick={() => resolve('mine')}>Keep mine</button>
-        </>}>
-          <p>{conflict.by === 'agent' ? 'An agent' : 'Someone'} rewrote <b>{current?.title}</b> while you had edits that weren't saved yet.</p>
-          <p className="facts">On disk: {conflict.disk} elements · Yours: {conflict.mine} elements</p>
-        </Dialog>
-      )}
       {toast && <div className="toast" role="status">{toast}</div>}
     </div>
   )

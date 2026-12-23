@@ -53,7 +53,7 @@ async function drawRect(p, x, y, w = 120, h = 70) {
   await p.keyboard.press('Escape')
 }
 
-const sidebarLabel = (p, text) => p.locator('.sidebar .folders .label').getByText(text, { exact: true })
+const sidebarLabel = (p, text) => p.locator('.sidebar .tree .label').getByText(text, { exact: true })
 
 before(async () => {
   vc('seed')
@@ -78,8 +78,10 @@ after(async () => {
 test('loads the seed folders and the task-flow board', async () => {
   await page.goto(BASE + '/')
   for (const f of ['Ideas', 'Projects', 'Varys']) await sidebarLabel(page, f).waitFor()
-  await page.locator('.row.active .label', { hasText: 'Task flow' }).waitFor()
-  await page.locator('.crumbs', { hasText: 'Varys / Varys task flow / Task flow' }).waitFor()
+  // One page: the canvas is the board, with no level under it.
+  await page.locator('.row.active .label', { hasText: /^Varys task flow$/ }).waitFor()
+  await page.locator('.crumbs', { hasText: /^Varys › Varys task flow$/ }).waitFor()
+  assert.equal(await sidebarLabel(page, 'Task flow').count(), 0)
   await page.waitForFunction(() => window.__vcanvas?.api()?.getSceneElements().length > 20)
   await page.waitForTimeout(800)
   assert.equal(await page.textContent('[data-testid=status]'), 'Saved')
@@ -121,6 +123,7 @@ test("an agent's new page shows in the open sidebar", async () => {
   const out = vc('page', 'Varys/Varys task flow', 'Agent: queue states', '--from', f)
   assert.match(out, /added page "Agent: queue states" \(3 shapes, 2 arrows/)
   await sidebarLabel(page, 'Agent: queue states').waitFor({ timeout: 5000 })
+  await sidebarLabel(page, 'Task flow').waitFor() // two pages now: both are listed under it
   await page.locator('.row', { hasText: 'Agent: queue states' }).locator('.tag', { hasText: 'agent' }).waitFor()
   await page.screenshot({ path: join(OUT, '2-agent-page-in-sidebar.png') })
 })
@@ -166,19 +169,19 @@ test('Export downloads PNG, SVG and .excalidraw with nothing from outside', asyn
   await page.locator('.crumbs .here', { hasText: /^Task flow$/ }).waitFor()
   await page.waitForTimeout(500)
   const grab = async (item) => {
-    await page.getByRole('button', { name: 'Export ▾' }).click()
-    if (item === 'PNG image') await page.screenshot({ path: join(OUT, '5-export-menu.png') })
+    await page.getByRole('button', { name: 'More for this board' }).click()
+    if (item === 'Save as PNG image') await page.screenshot({ path: join(OUT, '5-export-menu.png') })
     const [dl] = await Promise.all([page.waitForEvent('download'), page.getByRole('menuitem', { name: item }).click()])
     return { name: dl.suggestedFilename(), bytes: readFileSync(await dl.path()) }
   }
-  const png = await grab('PNG image')
+  const png = await grab('Save as PNG image')
   assert.equal(png.name, 'Task flow.png')
   assert.equal(png.bytes.subarray(1, 4).toString(), 'PNG')
-  const svg = await grab('SVG image')
+  const svg = await grab('Save as SVG image')
   const s = svg.bytes.toString()
   assert.ok(s.includes('data:font/woff2;base64,'), 'fonts inlined')
   assert.deepEqual([...s.matchAll(/https?:\/\/[^"' )]+/g)].map((m) => m[0]).filter((u) => !u.startsWith('http://www.w3.org/')), [])
-  const ex = await grab('.excalidraw file')
+  const ex = await grab('Save as .excalidraw file')
   assert.equal(JSON.parse(ex.bytes.toString()).type, 'excalidraw')
 })
 
@@ -209,14 +212,12 @@ test('the sidebar: new folder, rename, move, drag, search, delete', async () => 
   const p = page
   const exists = (rel) => { try { readFileSync(join(root, rel)); return true } catch { return false } }
   const rowMenu = async (label, item) => {
-    const row = p.locator('.sidebar .folders .row').filter({ has: p.locator('.label').getByText(label, { exact: true }) })
+    const row = p.locator('.sidebar .tree .row').filter({ has: p.locator('.label').getByText(label, { exact: true }) })
     await row.hover()
     await row.locator('.dots').click()
     await p.getByRole('menuitem', { name: item }).click()
   }
-  // + New › New folder
-  await p.getByRole('button', { name: '+ New' }).click()
-  await p.getByRole('menuitem', { name: 'New folder' }).click()
+  await p.getByRole('button', { name: 'New folder' }).click()
   await p.getByRole('dialog').locator('input').fill('Scratch')
   await p.getByRole('button', { name: 'Make it' }).click()
   await sidebarLabel(p, 'Scratch').waitFor()
@@ -226,14 +227,14 @@ test('the sidebar: new folder, rename, move, drag, search, delete', async () => 
   await p.getByRole('button', { name: 'Rename' }).click()
   await sidebarLabel(p, 'Varys flow').waitFor()
   assert.ok(exists('Varys/varys-task-flow/task-flow.excalidraw'))
-  await p.locator('.crumbs', { hasText: 'Varys / Varys flow / Task flow' }).waitFor()
+  await p.locator('.crumbs', { hasText: 'Varys › Varys flow › Task flow' }).waitFor()
   // Move to… a folder: the directory moves, the open page follows.
   await rowMenu('Varys flow', 'Move to…')
   await p.getByRole('dialog').locator('select').selectOption({ label: 'Scratch' })
   await p.getByRole('button', { name: 'Move' }).click()
   await waitFor(() => exists('Scratch/varys-task-flow/task-flow.excalidraw'))
   await p.waitForFunction(() => location.hash.startsWith('#/Scratch/varys-task-flow'))
-  await p.locator('.crumbs', { hasText: 'Scratch / Varys flow / Task flow' }).waitFor()
+  await p.locator('.crumbs', { hasText: 'Scratch › Varys flow › Task flow' }).waitFor()
   await p.waitForTimeout(500)
   await p.screenshot({ path: join(OUT, '8-moved.png') })
   // Drag it back onto Varys.
@@ -246,11 +247,13 @@ test('the sidebar: new folder, rename, move, drag, search, delete', async () => 
   await p.mouse.up()
   assert.ok(await waitFor(() => exists('Varys/varys-task-flow/task-flow.excalidraw')), 'dragged back')
   // Search by name.
+  await p.getByRole('button', { name: 'Search' }).click()
   await p.getByLabel('Search names and text').fill('queue')
   await p.locator('.section-h', { hasText: 'Names' }).waitFor()
   assert.equal(await p.locator('.section', { has: p.locator('.section-h', { hasText: 'Names' }) }).locator('.hit').count(), 2)
   await p.screenshot({ path: join(OUT, '9-search.png') })
-  await p.getByLabel('Search names and text').fill('')
+  await p.keyboard.press('Escape')
+  await p.getByLabel('Search names and text').waitFor({ state: 'detached' })
   // Delete a page: gone from disk, kept in git.
   await rowMenu('Agent: queue states (theirs)', 'Delete')
   await p.getByRole('button', { name: 'Delete' }).click()

@@ -24,6 +24,9 @@ export function canvasesIn(nodes, folder = '', out = []) {
   return out
 }
 
+/** What a board is called in the app: a canvas with one page goes by its own title. */
+export const boardName = (canvas, page) => (canvas.pages.length > 1 ? page.title : canvas.title)
+
 const parent = (p) => p.split('/').slice(0, -1).join('/')
 const low = (s) => s.toLowerCase()
 
@@ -51,7 +54,7 @@ export function resolveBoard(tree, notePath, spec) {
   if (segs.length > 1) tries.push([null, segs.at(-2), segs.at(-1)])
   for (const t of tries) {
     const h = inFolder(...t)
-    if (h) return { canvas: h.c.path, page: h.p.id, title: h.p.title, canvasTitle: h.c.title }
+    if (h) return { canvas: h.c.path, page: h.p.id, title: h.p.title, canvasTitle: h.c.title, name: boardName(h.c, h.p) }
   }
   return null
 }

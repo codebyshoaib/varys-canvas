@@ -2,8 +2,11 @@
 // the bar above the phone's keyboard. The text itself is in rich.js or plain.js.
 import React, { useCallback, useEffect, useRef, useState } from 'react'
 import { api, CLIENT, q } from '../api.js'
-import { Dialog } from '../ui.jsx'
-import { splitFrontMatter } from './markdown.js'
+import { Icon } from '../icons.jsx'
+import { holdScroll, readTo, setReadTo } from '../nav.js'
+import { Dialog, IconPicker, Menu } from '../ui.jsx'
+import { frontValue, pictureUrl, setFrontValue, splitFrontMatter } from './markdown.js'
+import { choosePicture, uploadPicture } from './pictures.js'
 
 const SAVE_AFTER_MS = 800
 const SAVE_AT_LEAST_MS = 4000 // while typing without a pause
@@ -22,8 +25,9 @@ const BAR = [
   ['undo', 'Undo', 'M8 5L4 9l4 4M4 9h10a5 5 0 0 1 0 10h-4'],
 ]
 
-export default function NoteView({ path, title, plain, dark, host, leaveRef, setStatus, onRename }) {
+export default function NoteView({ path, title, plain, dark, host, leaveRef, layerRef, setStatus, onRename }) {
   const root = useRef(null)
+  const scroll = useRef(null)
   const ed = useRef(null)
   const disk = useRef(null) // { text, hash }: the file as this editor last saw it
   const timer = useRef(null)
@@ -34,11 +38,13 @@ export default function NoteView({ path, title, plain, dark, host, leaveRef, set
   const asked = useRef('') // the words it is about
   const alive = useRef(true)
   const [front, setFront] = useState('')
+  const nowFront = useRef('')
   const [ownTitle, setOwnTitle] = useState(false)
   const [conflict, setConflict] = useState(null)
   const [focused, setFocused] = useState(false)
   const [error, setError] = useState('')
   const [name, setName] = useState(title)
+  const [menu, setMenu] = useState(null) // the outline, or the icons to choose from
   useEffect(() => setName(title), [title])
 
   const url = 'note?' + q({ path })
@@ -123,6 +129,7 @@ export default function NoteView({ path, title, plain, dark, host, leaveRef, set
 
   const show = (text) => {
     const s = splitFrontMatter(text)
+    nowFront.current = s.front
     setFront(s.front)
     // The title above the text would only repeat a first heading that says the same.
     setOwnTitle(/^#[ \t]+(.+?)[ \t#]*(?:\r?\n|$)/.exec(s.body.trimStart())?.[1].trim() === title)
@@ -131,6 +138,7 @@ export default function NoteView({ path, title, plain, dark, host, leaveRef, set
   // ---- opening ----
   useEffect(() => {
     let stop = false
+    let letGo = () => {}
     alive.current = true
     setError('')
     ;(async () => {
@@ -149,6 +157,8 @@ export default function NoteView({ path, title, plain, dark, host, leaveRef, set
       if (stop) { e.destroy(); return }
       ed.current = e
       setStatus({ text: 'Saved', warn: false })
+      letGo = holdScroll(scroll.current, readTo(path))
+      host.ready()
       if (text !== r.text) save()
       else if (draft) { paused.current = true; asked.current = draft.text; setConflict({ theirs: r, mine: draft.text }) }
     })().catch((e) => { if (!stop) { setError(e.message); setStatus({ text: 'Can’t open this note', warn: true }) } })
@@ -156,6 +166,7 @@ export default function NoteView({ path, title, plain, dark, host, leaveRef, set
     window.__vcanvasNote = { text: () => ed.current?.read(), disk: () => disk.current, run: (n) => ed.current?.run(n) }
     return () => {
       stop = true
+      letGo()
       alive.current = false
       clearTimeout(timer.current)
       leaveRef.current = null
@@ -245,18 +256,62 @@ export default function NoteView({ path, title, plain, dark, host, leaveRef, set
     if (!t || t === title) { setName(title); return }
     try { await onRename(t) } catch (e) { host.toast(e.message); setName(title) }
   }
+  // ---- the icon and the cover: two lines in the note's front matter ----
+  const icon = frontValue(front, 'icon')
+  const cover = frontValue(front, 'cover')
+  const setInFront = (key, value) => {
+    if (!ed.current) return
+    // In the plain editor the text on the screen may have been changed by hand.
+    const next = setFrontValue(plain ? splitFrontMatter(ed.current.read()).front : nowFront.current, key, value)
+    nowFront.current = next
+    setFront(next)
+    ed.current.setFront(next)
+  }
+  const pickCover = async () => {
+    const f = await choosePicture()
+    if (!f) return
+    try { setInFront('cover', await uploadPicture(path, f)) } catch (e) { host.toast(e.message) }
+  }
+  const showIcon = icon && icon.length <= 14 && !/^[\w\s:/.-]+$/.test(icon) // other programs keep names of icons here
+  const showCover = cover && !/^([a-z][a-z0-9+.-]*:|\/\/)/i.test(cover) // one on the web is not fetched
+  const others = front.split(/\r?\n/).some((l) => /^[^\s:#-][^:]*:/.test(l) && !/^(icon|cover):/.test(l))
+
+  // ---- the outline ----
+  const outline = (e) => {
+    const r = e.currentTarget.getBoundingClientRect()
+    const heads = [...root.current.querySelectorAll('.ProseMirror > :is(h1, h2, h3, h4, h5, h6)')].filter((h) => h.textContent.trim())
+    const top = Math.min(...heads.map((h) => Number(h.tagName[1])))
+    setMenu({ at: { left: r.left, top: r.bottom + 4 }, items: heads.length ? heads.map((h) => ({
+      label: h.textContent, depth: Number(h.tagName[1]) - top, onClick: () => h.scrollIntoView({ block: 'start', behavior: 'smooth' }),
+    })) : [{ note: plain ? 'The outline works in rich editing.' : 'No headings yet. Type # and a space to make one.' }] })
+  }
+  const place = (e) => { const r = e.currentTarget.getBoundingClientRect(); return { left: r.left, top: r.bottom + 4 } }
+
   const hold = (e) => e.preventDefault() // a tap on the bar must not take the keyboard away
 
   return (
     <div className="note">
-      <div className="note-scroll" onClick={(e) => { if (e.target === e.currentTarget) ed.current?.focus() }}>
-        <article className="note-page">
+      <button className="tool outline-btn wide" aria-label="Outline" title="Outline" onClick={outline}><Icon name="outline" /></button>
+      <div className="note-scroll" ref={scroll} onScroll={(e) => { if (ed.current) setReadTo(path, Math.round(e.currentTarget.scrollTop)) }}
+        onClick={(e) => { if (e.target === e.currentTarget) ed.current?.focus() }}>
+        {showCover && <div className="note-cover">
+          <img src={pictureUrl(path, cover)} alt="" />
+          <div className="cover-tools"><button onClick={pickCover}>Change cover</button><button onClick={() => setInFront('cover', null)}>Remove</button></div>
+        </div>}
+        <article className={'note-page' + (ownTitle ? ' own-title' : '')}>
+          {showIcon && <button className="note-icon" aria-label="Change icon" onClick={(e) => setMenu({ icons: true, at: place(e) })}>{icon}</button>}
+          <div className="note-adds">
+            <button className="narrow" onClick={outline}><Icon name="outline" />Outline</button>
+            {!showIcon && <button onClick={(e) => setMenu({ icons: true, at: place(e) })}><Icon name="smile" />Add icon</button>}
+            {!showCover && <button onClick={pickCover}><Icon name="picture" />Add cover</button>}
+          </div>
           {!ownTitle && <textarea className="note-title" rows={1} aria-label="Title" value={name}
             onChange={(e) => setName(e.target.value.replace(/\n/g, ''))} onBlur={rename}
             onKeyDown={(e) => { if (e.key === 'Enter') { e.preventDefault(); e.currentTarget.blur(); ed.current?.focus() } if (e.key === 'Escape') setName(title) }} />}
-          {front && !plain && <details className="note-front"><summary>Properties</summary><pre>{front.trim().replace(/^---\s*\n|\n(---|\.\.\.)$/g, '')}</pre></details>}
+          {others && !plain && <details className="note-front"><summary>Properties</summary><pre>{front.trim().replace(/^---\s*\n|\n(---|\.\.\.)$/g, '')}</pre></details>}
           {error ? <p className="err">{error}</p> :
             <div ref={root} className="note-body" onFocus={() => setFocused(true)} onBlur={(e) => { if (!e.currentTarget.contains(e.relatedTarget)) setFocused(false) }} />}
+          <div className="board-layer" ref={layerRef} />
         </article>
       </div>
       <div className={'note-bar' + (focused ? ' on' : '')} role="toolbar" aria-label="Formatting" onPointerDown={hold} onMouseDown={hold}>
@@ -265,6 +320,8 @@ export default function NoteView({ path, title, plain, dark, host, leaveRef, set
         ))}
         <button className="done" onClick={() => ed.current?.run('done')}>Done</button>
       </div>
+      {menu?.items && <Menu items={menu.items} className="outline-menu" style={menu.at} onClose={() => setMenu(null)} />}
+      {menu?.icons && <IconPicker style={menu.at} has={!!showIcon} onPick={(v) => { setMenu(null); setInFront('icon', v) }} onClose={() => setMenu(null)} />}
       {conflict && (
         <Dialog title={conflict.theirs ? 'This note changed on disk' : 'This note is no longer on disk'} actions={conflict.theirs ? <>
           <button className="btn" onClick={() => resolve('both')}>Keep both (theirs as a new note)</button>

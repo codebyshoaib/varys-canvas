@@ -64,7 +64,24 @@ export const openNote = async (page, base, path) => {
   await page.goto(base + '/#/' + path.split('/').map(encodeURIComponent).join('/'))
   await page.waitForFunction(() => window.__vcanvasNote?.text() != null)
 }
-export const row = (page, text) => page.locator('.sidebar .folders .row').filter({ has: page.locator('.label').getByText(text, { exact: true }) })
+export const row = (page, text) => page.locator('.sidebar .tree .row').filter({ has: page.locator('.label').getByText(text, { exact: true }) })
+export const newThing = async (page, item) => {
+  await page.locator('.topbar').getByRole('button', { name: 'New', exact: true }).click()
+  await page.getByRole('menuitem', { name: item }).click()
+}
+export const search = async (page, text) => {
+  if (!(await page.getByLabel('Search names and text').isVisible())) await page.locator('.topbar').getByRole('button', { name: 'Search' }).click()
+  await page.getByLabel('Search names and text').fill(text)
+}
+/** Drawing on the board in the open note: the editor is there and has the keyboard. */
+export const drawing = (page) => page.locator('.board-frame.ready').waitFor({ timeout: 8000 })
+export const drag = async (page, x, y, w = 120, h = 60) => {
+  await page.keyboard.press('r')
+  await page.mouse.move(x, y)
+  await page.mouse.down()
+  await page.mouse.move(x + w, y + h, { steps: 6 })
+  await page.mouse.up()
+}
 export const status = (page, text) => page.locator('[data-testid=status]', { hasText: text }).waitFor({ timeout: 6000 })
 
 export const RECT = (id, x = 0) => ({ id, type: 'rectangle', x, y: 0, width: 200, height: 90, version: 1, versionNonce: 1, seed: 1, strokeColor: '#1e1e1e', backgroundColor: '#ffec99', fillStyle: 'solid', strokeWidth: 2, strokeStyle: 'solid', roughness: 1, opacity: 100, angle: 0, groupIds: [], boundElements: null, isDeleted: false })

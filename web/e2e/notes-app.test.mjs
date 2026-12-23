@@ -5,7 +5,7 @@ import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
 import { existsSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
-import { openNote, OUT, RECT, row, start, status, until } from './harness.mjs'
+import { newThing, openNote, OUT, RECT, row, search, start, status, until } from './harness.mjs'
 
 let h, ctx, page
 before(async () => {
@@ -31,13 +31,12 @@ const vc = (...a) => execFileSync(h.bin, ['--root', h.root, ...a], { env: h.env,
 const log = (root) => { try { return execFileSync('git', ['-C', root, 'log', '--format=%s'], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }) } catch { return '' } }
 
 test('a new note is made in a folder, typed in, saved and committed', async () => {
-  await page.getByRole('button', { name: '+ New' }).click()
-  await page.getByRole('menuitem', { name: 'New note' }).click()
+  await newThing(page, 'New note')
   const d = page.getByRole('dialog')
   await d.locator('input').fill('Garden shed')
   await d.locator('select').selectOption({ label: 'Home' })
   await d.getByRole('button', { name: 'Make it' }).click()
-  await page.locator('.crumbs', { hasText: 'Home / Garden shed' }).waitFor()
+  await page.locator('.crumbs', { hasText: 'Home › Garden shed' }).waitFor()
   await page.waitForFunction(() => window.__vcanvasNote?.text() != null)
   await type(page, 'Clear it out.')
   assert.ok(await until(() => h.read('Home/Garden shed.md') === 'Clear it out.\n'), JSON.stringify(h.read('Home/Garden shed.md')))
@@ -105,8 +104,10 @@ test('a board in a note is drawn again when the board changes, and opens', async
   await h.call('POST', 'rename', { kind: 'canvas', path: c.path, title: 'Boards of the shed' })
   await page.reload()
   await img.waitFor()
-  await page.getByRole('button', { name: 'Open board' }).first().click()
-  await page.locator('.crumbs', { hasText: 'Home / Boards of the shed / Layout' }).waitFor()
+  await img.hover()
+  await page.getByRole('button', { name: 'More for this board' }).first().click()
+  await page.getByRole('menuitem', { name: 'Open in its own tab' }).click()
+  await page.locator('.crumbs', { hasText: 'Home › With board › Layout' }).waitFor()
 })
 
 test('the Sticky note button puts a note on the board, ready to type in', async () => {
@@ -126,8 +127,7 @@ test('the Sticky note button puts a note on the board, ready to type in', async 
 })
 
 test('new folders start private; the switch opens and closes them; vcanvas sees only open ones', async () => {
-  await page.getByRole('button', { name: '+ New' }).click()
-  await page.getByRole('menuitem', { name: 'New folder' }).click()
+  await newThing(page, 'New folder')
   await page.getByRole('dialog').locator('input').fill('Money')
   await page.getByText('New folders start private').waitFor()
   await page.getByRole('button', { name: 'Make it' }).click()
@@ -156,11 +156,11 @@ test('new folders start private; the switch opens and closes them; vcanvas sees 
 })
 
 test('search finds names, note text and board text, and opens what it found', async () => {
-  await page.getByLabel('Search names and text').fill('shed')
+  await search(page, 'shed')
   await page.locator('.found').waitFor()
-  await page.getByLabel('Search names and text').fill('SHELF')
+  await search(page, 'SHELF')
   await page.locator('.hit', { hasText: 'the shelf cost 40' }).waitFor()
-  await page.getByLabel('Search names and text').fill('window')
+  await search(page, 'window')
   const hit = page.locator('.hit', { hasText: 'measure the window' })
   await hit.locator('mark', { hasText: 'window' }).waitFor()
   await page.screenshot({ path: join(OUT, 'search.png') })
@@ -203,7 +203,8 @@ for (const scheme of ['light', 'dark']) {
     await p.getByRole('button', { name: 'Folders' }).tap()
     await p.waitForTimeout(300)
     await p.screenshot({ path: join(OUT, `phone-drawer-${scheme}.png`) })
-    await p.getByLabel('Search names and text').fill('shelf')
+    await p.touchscreen.tap(370, 500) // beside the list
+    await search(p, 'shelf')
     await p.locator('.hit').first().waitFor()
     await p.screenshot({ path: join(OUT, `phone-search-${scheme}.png`) })
     await c.close()
