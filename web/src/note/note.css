@@ -1,0 +1,79 @@
+/* Notes in the app's own look: its colours and the system font, over Crepe's plain layout. */
+.note { position: absolute; inset: 0; display: flex; flex-direction: column; background: var(--bg) }
+.note-scroll { flex: 1; overflow-y: auto; overscroll-behavior: contain }
+.note-page { width: min(748px, 100%); margin: 0 auto; padding: 30px 24px 40vh }
+.note-title { display: block; width: 100%; border: 0; padding: 0; margin: 0 0 10px; resize: none; background: none; color: var(--ink); font: 700 30px/1.2 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; field-sizing: content; overflow: hidden }
+.note-title:focus { outline: none }
+.note-front { margin: 0 0 12px; color: var(--muted); font-size: 13.5px }
+.note-front pre { margin: 6px 0 0; padding: 8px 10px; border: 1px solid var(--line); border-radius: 8px; white-space: pre-wrap; overflow-wrap: anywhere }
+.note-body > textarea.plain, .note-body textarea.plain { display: block; width: 100%; min-height: 50vh; border: 0; padding: 0; resize: none; overflow: hidden; background: none; color: var(--ink); font: 15px/1.6 ui-monospace, Menlo, Consolas, monospace }
+.note-body textarea.plain:focus { outline: none }
+
+.note .milkdown {
+  --crepe-color-background: var(--bg);
+  --crepe-color-on-background: var(--ink);
+  --crepe-color-surface: var(--bar);
+  --crepe-color-surface-low: var(--card);
+  --crepe-color-on-surface: var(--ink);
+  --crepe-color-on-surface-variant: var(--muted);
+  --crepe-color-outline: light-dark(#8a8d94, #7d8088);
+  --crepe-color-primary: var(--selink);
+  --crepe-color-secondary: var(--sel);
+  --crepe-color-on-secondary: var(--selink);
+  --crepe-color-inverse: var(--ink);
+  --crepe-color-on-inverse: var(--bg);
+  --crepe-color-inline-code: light-dark(#a61e1e, #ff9b9b);
+  --crepe-color-error: #e03131;
+  --crepe-color-hover: var(--hover);
+  --crepe-color-selected: light-dark(#d9d5ff, #4a4691);
+  --crepe-color-inline-area: var(--hover);
+  --crepe-font-title: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+  --crepe-font-default: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+  --crepe-font-code: ui-monospace, Menlo, Consolas, monospace;
+  --crepe-shadow-1: 0 2px 10px #0002;
+  --crepe-shadow-2: 0 8px 28px #0003;
+}
+.note .milkdown .ProseMirror { padding: 0; min-height: 40vh }
+.note .milkdown .ProseMirror :is(h1, h2, h3, h4, h5, h6) { font-weight: 650; line-height: 1.25; margin: 20px 0 6px; padding: 0 }
+.note .milkdown .ProseMirror > :first-child { margin-top: 0 }
+.note .milkdown .ProseMirror h1 { font-size: 27px }
+.note .milkdown .ProseMirror h2 { font-size: 20px }
+.note .milkdown .ProseMirror h3 { font-size: 17.5px }
+.note .milkdown .ProseMirror :is(h4, h5, h6) { font-size: 16px }
+.note .milkdown .ProseMirror p { font-size: 16px; line-height: 1.55; padding: 0; margin: 0 0 8px }
+.note .milkdown .ProseMirror li p { margin: 0 }
+.note .milkdown .ProseMirror :is(p, h1, h2, h3, h4, h5, h6, li, td, th) { unicode-bidi: plaintext; text-align: start }
+
+.note .milkdown .ProseMirror blockquote { padding: 2px 0 2px 16px; margin: 8px 0 }
+.note .milkdown .ProseMirror blockquote::before { width: 3px; top: 2px; bottom: 2px; height: auto }
+.note .milkdown .ProseMirror li .label-wrapper { height: 25px }
+.note .milkdown .ProseMirror .label.checked { color: var(--selink) }
+.note .milkdown .ProseMirror .list-item:has(> .label-wrapper .label.checked) > .children > p:first-child { color: var(--muted) }
+
+/* the board block */
+.note .milkdown .board-embed { border: 1px solid var(--line); border-radius: 9px; margin: 14px 0; overflow: hidden; background: light-dark(#fff, #121212) }
+.note .milkdown .board-head { display: flex; align-items: center; gap: 10px; padding: 7px 12px; background: var(--bar); border-bottom: 1px solid var(--line); font-size: 13.5px; font-weight: 600 }
+.note .milkdown .board-head span { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap }
+.note .milkdown .board-head button { color: var(--selink); font-weight: 600; font-size: 13.5px; cursor: pointer; padding: 3px 2px }
+.note .milkdown .board-pic { padding: 8px; min-height: 60px; display: grid; place-items: center; color: var(--muted); font-size: 14px }
+.note .milkdown .board-pic img { display: block; max-width: 100%; max-height: 420px }
+.note .milkdown .ProseMirror-selectednode.board-embed { outline: 2px solid var(--selink); background: light-dark(#fff, #121212) }
+
+/* the bar above the phone's keyboard */
+.note-bar { display: none; flex: none; align-items: center; background: var(--bar); border-top: 1px solid var(--line); padding: 2px 4px }
+.note-bar button { flex: 1; height: 44px; border: 0; background: none; font-size: 17px; font-weight: 600; color: var(--ink); cursor: pointer; border-radius: 7px }
+.note-bar svg { width: 22px; height: 22px; display: block; margin: auto; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round }
+.note-bar button:active { background: var(--sel) }
+.note-bar .done { flex: 1.5; font-size: 15px; color: var(--selink) }
+@media (max-width: 760px), (pointer: coarse) {
+  .note-bar.on { display: flex }
+  .note .milkdown .milkdown-block-handle { display: none }
+  .note-page { padding: 20px 18px 40vh }
+  .note-title { font-size: 28px }
+  .note-body textarea.plain { font-size: 16px }
+}
+
+/* Safari puts the keyboard over the page: the app keeps to the part that shows. */
+@media (max-width: 760px), (pointer: coarse) {
+  .keyboard .shell { position: fixed; left: 0; right: 0; top: var(--vv-top, 0); height: var(--vv-h, 100%) }
+}

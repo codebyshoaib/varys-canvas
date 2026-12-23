@@ -246,11 +246,11 @@ test('the sidebar: new folder, rename, move, drag, search, delete', async () => 
   await p.mouse.up()
   assert.ok(await waitFor(() => exists('Varys/varys-task-flow/task-flow.excalidraw')), 'dragged back')
   // Search by name.
-  await p.getByLabel('Search by name').fill('queue')
-  await p.locator('.section-h', { hasText: 'Results' }).waitFor()
-  assert.equal(await p.locator('.sidebar .tree .row .label').count(), 2)
+  await p.getByLabel('Search names and text').fill('queue')
+  await p.locator('.section-h', { hasText: 'Names' }).waitFor()
+  assert.equal(await p.locator('.section', { has: p.locator('.section-h', { hasText: 'Names' }) }).locator('.hit').count(), 2)
   await p.screenshot({ path: join(OUT, '9-search.png') })
-  await p.getByLabel('Search by name').fill('')
+  await p.getByLabel('Search names and text').fill('')
   // Delete a page: gone from disk, kept in git.
   await rowMenu('Agent: queue states (theirs)', 'Delete')
   await p.getByRole('button', { name: 'Delete' }).click()
