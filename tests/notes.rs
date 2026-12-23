@@ -107,6 +107,17 @@ fn rename_move_duplicate_and_delete_take_the_pictures_along() {
 }
 
 #[test]
+fn deleting_the_last_thing_in_a_folder_keeps_the_folder() {
+    let (_d, s) = store();
+    let n = s.create_note("Home", "Only", "x").unwrap();
+    s.delete(&Target::Note(n)).unwrap();
+    assert!(s.abs("Home").is_dir());
+    let c = s.create_canvas("Home", "Only board", Some("P"), OPERATOR).unwrap();
+    s.delete(&Target::Canvas(c)).unwrap();
+    assert!(s.abs("Home").is_dir());
+}
+
+#[test]
 fn a_picture_link_cannot_leave_the_root() {
     let (d, s) = store();
     let n = s.create_note("Home", "N", "").unwrap();

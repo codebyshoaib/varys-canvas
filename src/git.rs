@@ -157,9 +157,11 @@ pub fn commit_paths(root: &Path, paths: &[String], msg: &str) -> Result<bool> {
     Ok(true)
 }
 
+/// Takes a path out of git's list; the caller removes the files. (`git rm` without --cached would
+/// also remove the folder they were in once it's empty.)
 pub fn rm(root: &Path, path: &str) -> Result<()> {
     let mut c = git(root);
-    c.args(["rm", "-r", "-q", "--ignore-unmatch", "--", path]);
+    c.args(["rm", "-r", "-q", "--cached", "--ignore-unmatch", "--", path]);
     run(c)?;
     Ok(())
 }
