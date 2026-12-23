@@ -257,10 +257,13 @@ look at a screenshot before you add it. `make hooks` changes no git settings: a 
 
 ## About Varys
 
-Varys is a personal orchestrator that runs a queue of AI agent sessions on one computer. Varys
+[Varys](https://github.com/codebyshoaib/varys-app) is a personal orchestrator that runs a queue of AI agent sessions on one computer. Varys
 Canvas is its notebook and whiteboard: agents sketch plans and flows, and the person who runs Varys (in the
 code, "the operator") reviews and edits them. Nothing in Varys Canvas depends on Varys. The words
 "operator" and "agent" in the code only record who last edited a page.
+
+If you run both, Varys's sidebar has a **Canvases** link that opens this app on its default port. Its README says
+[how to connect the two](https://github.com/codebyshoaib/varys-app#varys-canvas).
 
 ## Credits
 
