@@ -143,7 +143,7 @@ export default function App() {
 
   // An address that names nothing: what was open last, or the latest, or the first there is.
   useEffect(() => {
-    if (!data || route.home || route.segs.length) return
+    if (!data || route.home || route.goal || route.segs.length) return
     const last = savedTabs()
     const t = last.tabs.find((t) => tabKey(t) === last.active)
     if (t && !locate(flat, parseHash(tabHash(t))).missing) { go(tabHash(t), { replace: true }); return }
@@ -151,6 +151,18 @@ export default function App() {
     const c = flat.canvases.find((c) => c.pages.length)
     go(r ? hashFor(r.note || r.canvas, r.note ? null : r.page) : c ? hashFor(c.path, c.pages[0].id) : HOME, { replace: true })
   }, [data, route])
+
+  // A goal's address, from Varys: its note's own address takes its place.
+  const [goalError, setGoalError] = useState('')
+  const openGoal = useCallback(async (goal) => {
+    setGoalError('')
+    try {
+      const r = await api('POST', 'goal/note', { goal })
+      await loadTree()
+      if (parseHash().goal === goal) go(hashFor(r.path), { replace: true })
+    } catch (e) { setGoalError(e.status ? e.message : 'Can’t reach the laptop') }
+  }, [loadTree, go])
+  useEffect(() => { if (route.goal) openGoal(route.goal); else setGoalError('') }, [route.goal])
 
   // Before anything else opens: what is on the screen is on disk, or kept beside what is there.
   // False when neither worked: then it has to stay on the screen.
@@ -605,6 +617,10 @@ export default function App() {
           <button className="btn danger" onClick={async () => { try { await dialog.onOk(); setDialog(null) } catch (e) { setToast(e.message); setDialog(null) } }}>{dialog.okLabel}</button>
         </>}><p>{dialog.body}</p></Dialog>
       ) : <AskDialog {...dialog} onClose={() => setDialog(null)} />)}
+      {goalError && <Dialog title="This goal’s note didn’t open" onClose={() => go(HOME, { replace: true })} actions={<>
+        <button className="btn" onClick={() => go(HOME, { replace: true })}>Close</button>
+        <button className="btn primary" onClick={() => openGoal(route.goal)}>Try again</button>
+      </>}><p>{goalError}.</p></Dialog>}
       {toast && <div className="toast" role="status">{toast}</div>}
     </div>
   )

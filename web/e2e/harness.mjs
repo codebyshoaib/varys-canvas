@@ -27,6 +27,7 @@ export async function start() {
   const root = join(tmp, 'root')
   mkdirSync(root)
   const env = { ...process.env, HOME: tmp, VCANVAS_STATE: join(tmp, 'state'), VCANVAS_COMMIT_IDLE_SECS: '2' }
+  delete env.VCANVAS_VARYS // only the stand-in a test starts (fake-varys.mjs)
   const port = 20000 + Math.floor(Math.random() * 20000)
   const base = `http://127.0.0.1:${port}`
   const h = { tmp, root, privateRoot: root + '-private', env, base, bin: BIN, offsite: [], blocked: [], errors: [] }

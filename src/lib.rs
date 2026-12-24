@@ -7,4 +7,5 @@ pub mod search;
 pub mod server;
 pub mod space;
 pub mod store;
+pub mod varys;
 pub mod watch;

@@ -71,6 +71,10 @@ pub struct AppState {
     pub cadence: Mutex<Cadence>,
     pub port: RwLock<u16>,
     pub tailnet: RwLock<Tailnet>,
+    /// Varys's link file (varys.rs); None until `serve` sets it, so a throwaway server never asks.
+    pub varys: RwLock<Option<std::path::PathBuf>>,
+    /// One at a time finds or makes a goal's note.
+    pub goal_notes: Mutex<()>,
 }
 
 impl AppState {
@@ -93,6 +97,8 @@ impl AppState {
             cadence: Mutex::new(Cadence::from_env()),
             port: RwLock::new(0),
             tailnet: RwLock::new(Tailnet::default()),
+            varys: RwLock::new(None),
+            goal_notes: Mutex::new(()),
         })
     }
     /// The recent list of the root `s`: the private one keeps its own.
@@ -116,6 +122,9 @@ impl IntoResponse for ApiError {
     fn into_response(self) -> Response {
         if let Some(c) = self.0.downcast_ref::<Conflict>() {
             return (StatusCode::CONFLICT, Json(json!({"error": c.to_string(), "hash": c.hash}))).into_response();
+        }
+        if let Some(o) = self.0.downcast_ref::<crate::varys::OpenUnder>() {
+            return (StatusCode::CONFLICT, Json(json!({"error": o.to_string(), "open": o.0}))).into_response();
         }
         (StatusCode::BAD_REQUEST, Json(json!({"error": format!("{:#}", self.0)}))).into_response()
     }
@@ -144,6 +153,10 @@ pub fn router(st: Arc<AppState>) -> Router {
         .route("/api/asset", get(get_asset).post(put_asset))
         .route("/api/search", get(search))
         .route("/api/private", post(set_private))
+        .route("/api/goals", get(goals))
+        .route("/api/goal", get(get_goal))
+        .route("/api/goal/step", post(goal_step))
+        .route("/api/goal/note", post(goal_note))
         .route("/api/events", get(events))
         .route("/api/job/{token}", get(job_get).post(job_put))
         .route("/__vc_slash", get(|| async { Redirect::permanent("canvas/") }))
@@ -557,7 +570,8 @@ struct NewNote {
 
 async fn new_note(State(st): State<Arc<AppState>>, Json(b): Json<NewNote>) -> ApiResult<Json<Value>> {
     let s = st.clone();
-    let p = blocking(move || s.space.for_new(&b.folder).create_note(&b.folder, &b.title, &b.text)).await?;
+    // One kept beside another ("mine", "theirs") starts as its copy: the goal stays with the first.
+    let p = blocking(move || s.space.for_new(&b.folder).create_note(&b.folder, &b.title, &crate::varys::without_goal(&b.text))).await?;
     st.emit(Event::Tree);
     Ok(Json(json!({"path": p})))
 }
@@ -623,6 +637,30 @@ async fn set_private(State(st): State<Arc<AppState>>, Json(b): Json<PrivateBody>
     st.emit(Event::Tree);
     st.emit(Event::Status);
     Ok(Json(json!({"ok": true})))
+}
+
+// ---------- goals (varys.rs) ----------
+
+/// Varys asks this before it offers to open a goal's note.
+async fn goals(State(st): State<Arc<AppState>>) -> ApiResult<Json<Value>> {
+    blocking(move || Ok(Json(json!({"goals": crate::varys::can_open(&st)})))).await
+}
+
+#[derive(Deserialize)]
+struct GoalQ {
+    goal: String,
+}
+
+async fn get_goal(State(st): State<Arc<AppState>>, Query(q): Query<GoalQ>) -> ApiResult<Json<Value>> {
+    blocking(move || Ok(Json(crate::varys::read(&st, &q.goal)))).await
+}
+
+async fn goal_step(State(st): State<Arc<AppState>>, Json(b): Json<Value>) -> ApiResult<Json<Value>> {
+    blocking(move || Ok(Json(crate::varys::step(&st, b["goal"].as_str().unwrap_or_default(), &b)?))).await
+}
+
+async fn goal_note(State(st): State<Arc<AppState>>, Json(q): Json<GoalQ>) -> ApiResult<Json<Value>> {
+    blocking(move || Ok(Json(json!({"path": crate::varys::open_note(&st, &q.goal)?})))).await
 }
 
 async fn events(State(st): State<Arc<AppState>>) -> impl IntoResponse {

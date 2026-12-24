@@ -877,6 +877,9 @@ impl Store {
                     self.unique_dir(&parent_rel(&rel), &format!("{} copy", base_name(&rel)), " ")?
                 };
                 copy_dir(&self.abs(&rel), &self.abs(&to))?;
+                if !is_canvas {
+                    crate::varys::release_folder(self, &to)?;
+                }
                 if is_canvas {
                     let mut m = self.read_meta(&to)?;
                     m.title = format!("{} copy", m.title);
@@ -903,6 +906,7 @@ impl Store {
                 let rel = self.check_note(rel)?;
                 let to = self.unique_note(&parent_rel(&rel), &format!("{} copy", note_title(&rel)));
                 self.relocate_note(&rel, self, &to, true)?;
+                crate::varys::release(self, &to)?;
                 Ok(Target::Note(to))
             }
         }

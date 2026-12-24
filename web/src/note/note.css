@@ -118,3 +118,37 @@
   .keyboard .shell { position: fixed; left: 0; right: 0; top: var(--vv-top, 0); height: var(--vv-h, 100%) }
   .keyboard .board-frame.full { top: calc(var(--vv-top, 0px) + var(--head)) }
 }
+
+/* the steps of the note's goal, read from Varys (GoalSteps.jsx) */
+.goal { margin: 0 0 30px; padding: 14px 16px; border: 1px solid var(--line); border-radius: 12px; background: var(--bar); font-size: 15.5px }
+.own-title .goal { margin-top: 8px }
+.goal p { margin: 0 }
+.goal .quiet { color: var(--muted); font-size: 14.5px }
+.goal p.quiet { margin-top: 4px }
+.goal header { display: flex; align-items: baseline; gap: 4px 10px; flex-wrap: wrap }
+.goal header .link { margin-left: auto }
+.goal .link { padding: 0; border: 0; background: none; color: var(--accent); font: inherit; font-size: 14.5px; text-decoration: none; cursor: pointer }
+.goal .link:hover { text-decoration: underline }
+.goal .link:focus-visible { outline-offset: 2px; border-radius: 3px }
+.goal-line { height: 3px; margin: 10px 0 6px; border-radius: 2px; background: var(--line); overflow: hidden }
+.goal-line i { display: block; height: 100%; background: var(--accent); transition: width .25s }
+.goal ul { list-style: none; margin: 0; padding: 0 }
+.goal label { display: flex; align-items: flex-start; gap: 12px; padding: 7px 0; cursor: pointer }
+.goal input { flex: none; width: 18px; height: 18px; margin: 2px 0 0; accent-color: var(--accent); cursor: pointer }
+.goal .step { flex: 1; overflow-wrap: anywhere }
+.goal .step small { display: block; color: var(--muted); font-size: 13.5px }
+.goal .closed .step > span { color: var(--muted); text-decoration: line-through }
+.goal .camp { width: 16px; height: 12px; margin-right: 7px; color: var(--accent) }
+.goal .day { flex: none; color: var(--muted); font-size: 14.5px; line-height: 1.5 }
+.goal .late { color: var(--warn) }
+.goal-ask { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; padding: 0 0 8px 30px; font-size: 14.5px }
+.goal-foot { display: flex; gap: 18px; padding-top: 6px }
+.goal-said:not(:empty) { display: flex; flex-wrap: wrap; gap: 4px 10px; margin-top: 8px; padding-top: 8px; border-top: 1px solid var(--line); color: var(--muted); font-size: 14.5px; overflow-wrap: anywhere }
+@media (max-width: 760px), (pointer: coarse) {
+  .goal label { align-items: center; min-height: 44px }
+  .goal input { width: 22px; height: 22px; margin: 0 }
+  .goal-ask { padding-left: 34px }
+  .goal-ask .btn, .goal-foot .link, .goal-said .link, .goal header .link, .goal p .link { min-height: 36px }
+  .goal header .link { display: inline-flex; align-items: center }
+}
+@media (prefers-reduced-motion: reduce) { .goal-line i { transition: none } }

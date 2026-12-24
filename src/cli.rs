@@ -170,6 +170,7 @@ pub fn main() -> Result<i32> {
 
 async fn serve(root: PathBuf, port: u16) -> Result<()> {
     let st = crate::server::AppState::with_private(root.clone(), crate::store::Recent::default_dir());
+    *st.varys.write().unwrap() = crate::varys::link_file();
     let (addr, h) = crate::server::start(st, crate::server::ServeOpts { port, watch: true }).await?;
     eprintln!("Varys Canvas on http://{addr}/ (boards and notes in {}, private ones in {})", root.display(), private_root(&root).display());
     h.await?;

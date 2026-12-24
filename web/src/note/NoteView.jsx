@@ -6,6 +6,7 @@ import { Icon } from '../icons.jsx'
 import { holdScroll, readTo, setReadTo } from '../nav.js'
 import { Dialog, IconPicker, Menu } from '../ui.jsx'
 import { frontValue, pictureUrl, setFrontValue, splitFrontMatter } from './markdown.js'
+import { GOAL, GoalSteps } from './GoalSteps.jsx'
 import { choosePicture, uploadPicture } from './pictures.js'
 
 const SAVE_AFTER_MS = 800
@@ -274,7 +275,8 @@ export default function NoteView({ path, title, plain, dark, host, leaveRef, lay
   }
   const showIcon = icon && icon.length <= 14 && !/^[\w\s:/.-]+$/.test(icon) // other programs keep names of icons here
   const showCover = cover && !/^([a-z][a-z0-9+.-]*:|\/\/)/i.test(cover) // one on the web is not fetched
-  const others = front.split(/\r?\n/).some((l) => /^[^\s:#-][^:]*:/.test(l) && !/^(icon|cover):/.test(l))
+  const others = front.split(/\r?\n/).some((l) => /^[^\s:#-][^:]*:/.test(l) && !/^(icon|cover|goal):/.test(l))
+  const goal = frontValue(front, 'goal') // the goal in Varys this note belongs to (varys.rs)
 
   // ---- the outline ----
   const outline = (e) => {
@@ -308,6 +310,7 @@ export default function NoteView({ path, title, plain, dark, host, leaveRef, lay
           {!ownTitle && <textarea className="note-title" rows={1} aria-label="Title" value={name}
             onChange={(e) => setName(e.target.value.replace(/\n/g, ''))} onBlur={rename}
             onKeyDown={(e) => { if (e.key === 'Enter') { e.preventDefault(); e.currentTarget.blur(); ed.current?.focus() } if (e.key === 'Escape') setName(title) }} />}
+          {GOAL.test(goal) && <GoalSteps key={goal} goal={goal} listen={host.listen} />}
           {others && !plain && <details className="note-front"><summary>Properties</summary><pre>{front.trim().replace(/^---\s*\n|\n(---|\.\.\.)$/g, '')}</pre></details>}
           {error ? <p className="err">{error}</p> :
             <div ref={root} className="note-body" onFocus={() => setFocused(true)} onBlur={(e) => { if (!e.currentTarget.contains(e.relatedTarget)) setFocused(false) }} />}

@@ -24,6 +24,8 @@ its own.
 - **Boards in notes.** `/board` puts a new board in the text, and `![[Canvas/Page]]` shows one you
   have. Click it to draw on it right there; Esc or a click outside goes back to writing. *Full size*
   opens it over the note, and *Done* returns to the same line.
+- **Goal notes, with Varys.** If you also run [Varys](#about-varys), each goal in The Climb gets a note of its own with
+  the goal's steps inside, live: tick one here or there. See [Goal notes](#goal-notes-with-varys).
 - **Tabs and a way back.** Open notes and boards stay in tabs. Back and Forward (Alt+←, Alt+→) and
   the path above the page go back to where you were.
 - **Boards.** Canvases hold pages, the way tldraw groups them. *Sticky note* drops one on the board,
@@ -63,6 +65,27 @@ it; the folders inside follow.
   with a shell included, could still open them or call the local server directly.
 - **It doesn't reach back.** Making a folder private stops the next read. What an agent already read
   has already been sent to its AI provider, and the open history keeps the older versions.
+
+## Goal notes, with Varys
+
+Think about a goal in its note, and see its steps in the same place. This needs Varys on the same computer; without
+it, nothing here shows.
+
+![A goal's note: its steps from Varys under the title, with days and a progress line, then room to write](docs/screenshots/goal.png)
+
+- **Open note** on a goal in Varys's The Climb opens that goal's note. The first time, it makes one in the folder
+  `Goals`, with an empty board in it. If `Goals` already has a note with the goal's name, that note is used and gets
+  one line added.
+- **The steps are Varys's.** The note shows them under its title, and a tick on either side shows on the other within
+  about five seconds. No step is written into the note's file. When Varys isn't running, the note says so, and writing
+  and drawing go on as usual.
+- **The tie is one line** at the top of the file, `goal: "goals/12"`. Rename or move the note, or rename the goal, and
+  it still holds. A copy of the note doesn't keep it, so a goal has one note.
+- `Goals` is an open folder, so agents can read what you write there. ⋯ › *Who can read this…* makes it private; the
+  button still opens it.
+- **How they talk.** Varys writes its address and a key to `~/.config/varys/canvas-link.json`, readable by you only.
+  Canvas's server reads it and calls Varys on `127.0.0.1`; the key never goes to the browser. It can read a goal, tick
+  or reopen one of its steps, and undo that, nothing else. `VCANVAS_VARYS=off` turns all of this off.
 
 ## Install and set up your own
 
@@ -215,6 +238,7 @@ A line for an agent's instructions (for example `CLAUDE.md` or `AGENTS.md`):
 | `VCANVAS_STATE` | `~/.local/state/varys-canvas` | the recent items list |
 | `VCANVAS_CHROME` | `/usr/bin/google-chrome` | the Chrome used for headless jobs |
 | `VCANVAS_COMMIT_IDLE_SECS` | `60` | the quiet time before a git commit |
+| `VCANVAS_VARYS` | `~/.config/varys/canvas-link.json` | where Varys leaves its address and key for [goal notes](#goal-notes-with-varys); `off` for none |
 | `VCANVAS_TAILNET_HOST`, `VCANVAS_OWNER_LOGIN` | from `tailscale status` | the tailnet name and owner |
 
 ## How it works
@@ -226,6 +250,8 @@ A line for an agent's instructions (for example `CLAUDE.md` or `AGENTS.md`):
 - `src/server.rs`: the JSON API, server-sent events, and the embedded web app (served at both `/`
   and `/canvas/`). Every write needs an `X-Vcanvas: 1` header, so another website can't post to
   it. Every save names the version it started from.
+- `src/varys.rs`: goal notes, the only part that talks to Varys, and only on `127.0.0.1`.
+  `web/src/note/GoalSteps.jsx` draws the steps.
 - `src/headless.rs`: the headless Chrome jobs. Chrome runs with a temporary profile and
   `--host-resolver-rules="MAP * ~NOTFOUND, EXCLUDE 127.0.0.1"`, so it can't reach any other host.
   The page runs Excalidraw's own `convertToExcalidrawElements`, `exportToSvg` or `exportToBlob`,
@@ -262,7 +288,7 @@ look at a screenshot before you add it. `make hooks` changes no git settings: a 
 
 [Varys](https://github.com/codebyshoaib/varys-app) is a personal orchestrator that runs a queue of AI agent sessions on one computer. Varys
 Canvas is its notebook and whiteboard: agents sketch plans and flows, and the person who runs Varys (in the
-code, "the operator") reviews and edits them. Nothing in Varys Canvas depends on Varys. The words
+code, "the operator") reviews and edits them. Varys Canvas works in full without Varys; with it, a goal can have [a note with its live steps](#goal-notes-with-varys). The words
 "operator" and "agent" in the code only record who last edited a page.
 
 If you run both, Varys's sidebar has a **Canvases** link that opens this app on its default port. Its README says

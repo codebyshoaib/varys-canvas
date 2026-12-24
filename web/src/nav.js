@@ -4,6 +4,7 @@
 //   #/<folder>/<canvas dir>/<page id>   a board       ?from=<note>   opened from that note
 //   #/<folder>                          a folder
 //   #/?home=1                           the first page
+//   #/?goal=<list>/<number>             a goal in Varys: its note, made if there is none yet
 import { useEffect, useMemo, useState } from 'react'
 
 const dec = (s) => { try { return decodeURIComponent(s) } catch { return s } }
@@ -13,7 +14,7 @@ export function parseHash(hash = location.hash) {
   const h = hash.replace(/^#\/?/, '')
   const at = h.indexOf('?')
   const more = new URLSearchParams(at < 0 ? '' : h.slice(at + 1))
-  return { segs: parts(at < 0 ? h : h.slice(0, at)).map(dec), board: more.get('board'), from: more.get('from'), home: more.has('home') }
+  return { segs: parts(at < 0 ? h : h.slice(0, at)).map(dec), board: more.get('board'), from: more.get('from'), goal: more.get('goal'), home: more.has('home') }
 }
 
 const withQuery = (h, o) => {
